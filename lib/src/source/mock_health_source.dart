@@ -37,8 +37,16 @@ class MockHealthSource implements HealthSource {
 
   HealthAvailability availabilityValue;
 
-  /// Whether permission requests are granted.
+  /// Whether permission requests are granted (the history permission
+  /// included).
   bool grantAll;
+
+  /// Whether the simulated Health Connect has the history feature. When
+  /// `false`, the history permission reports
+  /// [AuthorizationStatus.unsupported].
+  bool historySupported = true;
+
+  AuthorizationStatus? _history;
 
   final List<QuantitySample> _quantities = [];
   final List<SleepSample> _sleep = [];
@@ -77,6 +85,7 @@ class MockHealthSource implements HealthSource {
     DateTime? end,
     String sourceName = 'Mock',
     String? sourceId,
+    RecordingMethod recordingMethod = RecordingMethod.unknown,
   }) {
     final s = QuantitySample(
       id: _id(),
@@ -86,6 +95,7 @@ class MockHealthSource implements HealthSource {
       end: end ?? start,
       sourceName: sourceName,
       sourceId: sourceId ?? sourceName,
+      recordingMethod: recordingMethod,
     );
     _quantities.add(s);
     _log.add(_Change(++_version, s, null));
@@ -98,6 +108,7 @@ class MockHealthSource implements HealthSource {
     required DateTime end,
     String sourceName = 'Mock',
     String? sourceId,
+    RecordingMethod recordingMethod = RecordingMethod.unknown,
   }) {
     final s = SleepSample(
       id: _id(),
@@ -106,6 +117,7 @@ class MockHealthSource implements HealthSource {
       end: end,
       sourceName: sourceName,
       sourceId: sourceId ?? sourceName,
+      recordingMethod: recordingMethod,
     );
     _sleep.add(s);
     return s;
@@ -118,6 +130,7 @@ class MockHealthSource implements HealthSource {
     double? energyBurned,
     double? distance,
     double? averageHeartRate,
+    RecordingMethod recordingMethod = RecordingMethod.unknown,
   }) {
     final w = Workout(
       id: _id(),
@@ -132,6 +145,7 @@ class MockHealthSource implements HealthSource {
           energyBurned != null || distance != null || averageHeartRate != null
               ? WorkoutTotalsAttribution.sameApp
               : WorkoutTotalsAttribution.none,
+      recordingMethod: recordingMethod,
     );
     _workouts.add(w);
     return w;
@@ -182,6 +196,7 @@ class MockHealthSource implements HealthSource {
   Future<AuthorizationResult> requestAuthorization(
     Set<HealthDataType> read, {
     Set<HealthDataType> write = const {},
+    bool includeHistory = false,
   }) async {
     if (!availabilityValue.isAvailable) {
       throw HealthDataNotAvailable(reason: availabilityValue.name);
@@ -193,8 +208,16 @@ class MockHealthSource implements HealthSource {
       out[t] = _status[t] =
           supported.contains(t) ? granted : AuthorizationStatus.unsupported;
     }
-    return AuthorizationResult(out);
+    if (includeHistory && historySupported) _history = granted;
+    return AuthorizationResult(out,
+        history: includeHistory ? await historyAuthorizationStatus() : null);
   }
+
+  @override
+  Future<AuthorizationStatus> historyAuthorizationStatus() async =>
+      !historySupported
+          ? AuthorizationStatus.unsupported
+          : _history ?? AuthorizationStatus.notDetermined;
 
   @override
   Future<AuthorizationStatus> authorizationStatus(HealthDataType type) async =>
@@ -331,7 +354,11 @@ class MockHealthSource implements HealthSource {
     DateTime? end,
   }) async {
     _guard(type);
-    addQuantity(type, value, start: start, end: end, sourceName: 'This app');
+    addQuantity(type, value,
+        start: start,
+        end: end,
+        sourceName: 'This app',
+        recordingMethod: RecordingMethod.manual);
   }
 
   @override

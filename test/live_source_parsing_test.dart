@@ -61,9 +61,32 @@ void main() {
       expect(calls.single.arguments, {
         'read': ['steps'],
         'write': ['weight'],
+        'history': false,
       });
       expect(r.statusFor(HealthDataType.steps), AuthorizationStatus.authorized);
       expect(r.statusFor(HealthDataType.sleep), AuthorizationStatus.denied);
+      expect(r.history, isNull);
+    });
+
+    test('includeHistory is sent and __history parsed, not as a type',
+        () async {
+      final calls = mock((_) => {
+            'steps': 'authorized',
+            '__history': 'denied',
+          });
+      final r = await live
+          .requestAuthorization({HealthDataType.steps}, includeHistory: true);
+      expect((calls.single.arguments as Map)['history'], isTrue);
+      expect(r.history, AuthorizationStatus.denied);
+      expect(r.statuses.keys, [HealthDataType.steps]);
+      expect(r.allGranted, isTrue, reason: 'history is not part of allGranted');
+    });
+
+    test('historyAuthorizationStatus', () async {
+      final calls = mock((_) => 'unsupported');
+      expect(await live.historyAuthorizationStatus(),
+          AuthorizationStatus.unsupported);
+      expect(calls.single.method, 'historyAuthorizationStatus');
     });
 
     test('authorizationStatus sends the type name', () async {

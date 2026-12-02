@@ -54,13 +54,13 @@ Legend: ✅ fixed/added in health_sync_kit 0.1.0 · 🔧 still to do in the Swif
 ## 4. Roadmap for both repos
 
 1. **Background delivery.** On iOS: `HKObserverQuery` + `enableBackgroundDelivery` (needs the HealthKit Background Delivery entitlement on iOS 15+). On Android: WorkManager polling `getChanges()`. This is what makes "sync" work while the app is closed.
-2. **Health Connect history permission.** (Documented in README → Accuracy notes; not implemented.) `PERMISSION_READ_HEALTH_DATA_HISTORY` for data older than 30 days.
+2. **Health Connect history permission.** ✅ (Flutter, 0.2.0) `requestAuthorization(includeHistory: true)` → `PERMISSION_READ_HEALTH_DATA_HISTORY`, `AuthorizationResult.history`, `historyAuthorizationStatus()`.
 3. **Write sleep sessions and workouts**, including Health Connect `ExerciseSessionRecord` with segments and laps.
 4. **Workout routes** (`HKWorkoutRoute` / `ExerciseRoute`) and **heart-rate zones** (time in Z1–Z5 from the workout's HR series).
 5. **More data types:** VO₂ max / cardio fitness, menstrual cycle, mindfulness minutes, ECG classification, walking steadiness, wrist temperature (overnight deviation is a strong readiness input), audio exposure.
 6. **Units & locale:** imperial output (lb, mi, °F) via a `UnitPreferences` object.
 7. **Caching layer:** an optional on-device cache keyed by sync anchor, so dashboards open instantly.
-8. **Data quality flags:** `recordingMethod` (manual vs automatic) from Health Connect and `HKMetadataKeyWasUserEntered`, so manual entries can be excluded from analytics.
+8. **Data quality flags:** ✅ (Flutter, 0.2.0) `recordingMethod` / `isManualEntry` from Health Connect and `HKMetadataKeyWasUserEntered`; `HealthSyncClient(excludeManualEntries: true)` leaves manual entries out of analytics. 🔧 Swift: port.
 9. **Privacy:** ✅ (Flutter) [PRIVACY.md](../PRIVACY.md) template and README "Publishing your app" (entitlement, purpose strings, guideline 5.1.3, Play Health Connect declaration); the example shows the policy from Health Connect's rationale intent. Still to do: a `redact()` helper and documentation about not sending raw health data to analytics/crash tools (Apple guideline 5.1.3).
 10. **Docs:** a DocC catalogue (Swift) and dartdoc (Flutter), plus a "Recipes" page (dashboard, sleep coach, step challenge).
 
@@ -93,12 +93,13 @@ Full text is in README → Accuracy notes.
   - iOS always reports `sameApp`, because the totals come from the HKWorkout itself.
 - **Sleep stages:** Health Connect `SLEEPING` (and a session with no stages) → `asleep`; `AWAKE`, `AWAKE_IN_BED`, `OUT_OF_BED` → `awake`; `UNKNOWN` → `unknown`, which is not counted as sleep. iOS `inBed` is never counted as sleep.
 - **HRV:** iOS reports SDNN and Android reports RMSSD. They are not interchangeable, so don't compare values across platforms. Use `supportedTypes()`.
-- **Health Connect history:** by default only 30 days before the first grant are readable, and change tokens expire after ~30 days (`changes()` then needs a full re-read).
+- **Health Connect history:** by default only 30 days before the first grant are readable; `includeHistory: true` lifts this where Health Connect supports it. Change tokens still expire after ~30 days (`changes()` then needs a full re-read).
+- **Manual entries on iOS:** only samples with `HKMetadataKeyWasUserEntered` are flagged `manual`; everything else is `unknown` (HealthKit has no automatic/active distinction).
 
 ## 6. Verification still required
 
 Done since 0.1.0:
-- `flutter analyze` is clean and `flutter test` is green (128 passed, 5 skipped).
+- `flutter analyze` is clean and `flutter test` is green (144 passed, 5 skipped).
 - The example app is built and run on an Android emulator (API 36) with Health Connect.
 
 Still to do:

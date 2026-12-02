@@ -82,8 +82,10 @@ class LiveHealthSource implements HealthSource {
   Future<AuthorizationResult> requestAuthorization(
     Set<HealthDataType> read, {
     Set<HealthDataType> write = const {},
+    bool includeHistory = false,
   }) {
-    final run = _authQueue.then((_) => _requestAuthorization(read, write));
+    final run = _authQueue
+        .then((_) => _requestAuthorization(read, write, includeHistory));
     // The next request waits for this one whether it succeeds or fails.
     _authQueue = run.then<void>((_) {}, onError: (Object _) {});
     return run;
@@ -92,11 +94,26 @@ class LiveHealthSource implements HealthSource {
   Future<AuthorizationResult> _requestAuthorization(
     Set<HealthDataType> read,
     Set<HealthDataType> write,
+    bool includeHistory,
   ) async {
     final raw = await _invoke<Map<Object?, Object?>>('requestAuthorization', {
       'read': [for (final t in read) t.name],
       'write': [for (final t in write) t.name],
+      'history': includeHistory,
     });
+    return parseAuthorizationResult(raw);
+  }
+
+  @override
+  Future<AuthorizationStatus> historyAuthorizationStatus() async =>
+      AuthorizationStatus.fromName(
+          await _invoke<String>('historyAuthorizationStatus'));
+
+  /// Parses the native permission reply: one entry per type name, plus the
+  /// history permission under `__history` when it was requested.
+  @visibleForTesting
+  static AuthorizationResult parseAuthorizationResult(
+      Map<Object?, Object?>? raw) {
     final statuses = <HealthDataType, AuthorizationStatus>{};
     raw?.forEach((k, v) {
       final type = HealthDataType.fromName(k as String);
@@ -104,7 +121,10 @@ class LiveHealthSource implements HealthSource {
         statuses[type] = AuthorizationStatus.fromName(v as String?);
       }
     });
-    return AuthorizationResult(statuses);
+    final history = raw?['__history'] as String?;
+    return AuthorizationResult(statuses,
+        history:
+            history == null ? null : AuthorizationStatus.fromName(history));
   }
 
   @override

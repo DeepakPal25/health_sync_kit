@@ -38,12 +38,23 @@ abstract interface class HealthSource {
   Future<Set<HealthDataType>> supportedTypes();
 
   /// Requests read access to [read] and write access to [write].
+  ///
+  /// With [includeHistory], also asks for access to data older than 30 days
+  /// (Health Connect's `READ_HEALTH_DATA_HISTORY`); the outcome is in
+  /// [AuthorizationResult.history].
   Future<AuthorizationResult> requestAuthorization(
     Set<HealthDataType> read, {
     Set<HealthDataType> write = const {},
+    bool includeHistory = false,
   });
 
   Future<AuthorizationStatus> authorizationStatus(HealthDataType type);
+
+  /// Whether data older than 30 days can be read: Android's history
+  /// permission. [AuthorizationStatus.unsupported] when Health Connect on
+  /// this device has no such feature; always
+  /// [AuthorizationStatus.authorized] on iOS.
+  Future<AuthorizationStatus> historyAuthorizationStatus();
 
   /// Raw samples of a quantity [type], oldest first.
   Future<List<QuantitySample>> quantity(HealthDataType type, DateRange range);
