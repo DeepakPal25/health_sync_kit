@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (0.2.0)
+
+- **Health Connect history permission.** `requestAuthorization(..., includeHistory: true)` also requests `READ_HEALTH_DATA_HISTORY` (data older than 30 days) when the device's Health Connect supports it; declare it in your manifest. The outcome is `AuthorizationResult.history` (`null` when not requested; `unsupported` on Health Connect without the feature; always `authorized` on iOS) and is not counted in `allGranted` / `denied` / `anyDenied`. New `historyAuthorizationStatus()`.
+- **Manual-entry flags.** `QuantitySample`, `SleepSample` and `Workout` gain `recordingMethod` (`RecordingMethod.automatic` / `active` / `manual` / `unknown`) and `isManualEntry`. Android maps Health Connect's `Metadata.recordingMethod` (sleep stages take their session's); iOS reports `manual` for `HKMetadataKeyWasUserEntered`, otherwise `unknown`.
+- **`HealthSyncClient(excludeManualEntries: true)`** drops manual entries from raw samples, sleep, workouts, `statistics()`, `daily()` and the analytics built on them. `statistics()` / `daily()` take `excludeManual:` to override per call. When manual entries are present in a range, the aggregate is computed from the remaining raw samples (`deduplicated: false`). `changes()` is never filtered.
+- iOS: `writeQuantity()` now sets `HKMetadataKeyWasUserEntered`, matching Android's manual recording method.
+- `MockHealthSource`: `addQuantity` / `addSleep` / `addWorkout` take `recordingMethod:`; `writeQuantity` marks samples manual; `historySupported` simulates Health Connect without the history feature.
+- **Breaking for custom `HealthSource` implementations:** `requestAuthorization` gains `includeHistory`, and `historyAuthorizationStatus()` is new. Apps that only use `HealthSyncClient` / `LiveHealthSource` / `MockHealthSource` are unaffected.
+
 ## 0.1.2 - 2026-11-19
 
 - CI: cache Gradle dependencies and retry the Android example build on transient Maven Central rate limits (HTTP 429). No changes to the package API or behavior.

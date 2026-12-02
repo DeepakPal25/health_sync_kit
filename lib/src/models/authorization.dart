@@ -27,9 +27,22 @@ enum AuthorizationStatus {
 
 /// Result of a permission request.
 class AuthorizationResult {
-  const AuthorizationResult(this.statuses);
+  const AuthorizationResult(this.statuses, {this.history});
 
   final Map<HealthDataType, AuthorizationStatus> statuses;
+
+  /// State of the history permission (data older than 30 days on Android),
+  /// or `null` when it wasn't requested (`includeHistory: false`).
+  ///
+  /// - Android: [AuthorizationStatus.authorized] or
+  ///   [AuthorizationStatus.denied]; [AuthorizationStatus.unsupported] when
+  ///   the device's Health Connect has no history feature.
+  /// - iOS: always [AuthorizationStatus.authorized]: HealthKit has no
+  ///   history limit.
+  ///
+  /// Not part of [allGranted], [denied] or [anyDenied]: without it, recent
+  /// data still works.
+  final AuthorizationStatus? history;
 
   AuthorizationStatus statusFor(HealthDataType type) =>
       statuses[type] ?? AuthorizationStatus.notDetermined;

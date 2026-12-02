@@ -3,6 +3,30 @@ import 'health_data_type.dart';
 DateTime _ms(Object? v) =>
     DateTime.fromMillisecondsSinceEpoch((v as num).toInt());
 
+/// How a sample was recorded, so manual entries can be told apart from
+/// sensor data (see `HealthSyncClient.excludeManualEntries`).
+///
+/// Android maps Health Connect's `Metadata.recordingMethod` one-to-one. iOS
+/// only knows whether a sample was typed in by the user
+/// (`HKMetadataKeyWasUserEntered`): those are [manual]; everything else is
+/// [unknown].
+enum RecordingMethod {
+  /// Recorded passively in the background (e.g. a watch counting steps).
+  automatic,
+
+  /// Recorded by a session the user started (e.g. a tracked run).
+  active,
+
+  /// Typed in by the user.
+  manual,
+
+  /// The writer didn't say.
+  unknown;
+
+  static RecordingMethod fromName(String? name) => RecordingMethod.values
+      .firstWhere((m) => m.name == name, orElse: () => RecordingMethod.unknown);
+}
+
 /// A single recorded measurement. No HealthKit or Health Connect types leak
 /// through: values are already converted to [HealthDataType.unit].
 class QuantitySample {
@@ -15,6 +39,7 @@ class QuantitySample {
     this.sourceName,
     this.sourceId,
     this.device,
+    this.recordingMethod = RecordingMethod.unknown,
   });
 
   factory QuantitySample.fromMap(Map<Object?, Object?> m) => QuantitySample(
@@ -26,6 +51,8 @@ class QuantitySample {
         sourceName: m['sourceName'] as String?,
         sourceId: m['sourceId'] as String?,
         device: m['device'] as String?,
+        recordingMethod:
+            RecordingMethod.fromName(m['recordingMethod'] as String?),
       );
 
   final String id;
@@ -43,6 +70,12 @@ class QuantitySample {
 
   /// Recording device model, if known.
   final String? device;
+
+  /// How the value was recorded; see [RecordingMethod].
+  final RecordingMethod recordingMethod;
+
+  /// Whether the user typed this value in.
+  bool get isManualEntry => recordingMethod == RecordingMethod.manual;
 
   String get unit => type.unit;
   Duration get duration => end.difference(start);
@@ -107,6 +140,7 @@ class SleepSample {
     required this.end,
     this.sourceName,
     this.sourceId,
+    this.recordingMethod = RecordingMethod.unknown,
   });
 
   factory SleepSample.fromMap(Map<Object?, Object?> m) => SleepSample(
@@ -116,6 +150,8 @@ class SleepSample {
         end: _ms(m['end']),
         sourceName: m['sourceName'] as String?,
         sourceId: m['sourceId'] as String?,
+        recordingMethod:
+            RecordingMethod.fromName(m['recordingMethod'] as String?),
       );
 
   final String id;
@@ -124,6 +160,13 @@ class SleepSample {
   final DateTime end;
   final String? sourceName;
   final String? sourceId;
+
+  /// How the interval was recorded. On Android every stage of a session
+  /// shares the session's method.
+  final RecordingMethod recordingMethod;
+
+  /// Whether the user typed this interval in (e.g. "I slept 23:00–07:00").
+  bool get isManualEntry => recordingMethod == RecordingMethod.manual;
 
   Duration get duration => end.difference(start);
   double get hours => duration.inSeconds / 3600;
@@ -169,7 +212,6 @@ enum WorkoutActivityType {
           orElse: () => WorkoutActivityType.other);
 }
 
-/// A recorded workout session.
 /// Where a [Workout]'s totals ([Workout.energyBurned], [Workout.distance],
 /// [Workout.averageHeartRate]) came from.
 enum WorkoutTotalsAttribution {
@@ -192,6 +234,7 @@ enum WorkoutTotalsAttribution {
       };
 }
 
+/// A recorded workout session.
 class Workout {
   const Workout({
     required this.id,
@@ -203,6 +246,7 @@ class Workout {
     this.averageHeartRate,
     this.sourceName,
     this.totalsAttribution = WorkoutTotalsAttribution.none,
+    this.recordingMethod = RecordingMethod.unknown,
   });
 
   factory Workout.fromMap(Map<Object?, Object?> m) => Workout(
@@ -217,6 +261,8 @@ class Workout {
         sourceName: m['sourceName'] as String?,
         totalsAttribution:
             WorkoutTotalsAttribution.fromName(m['totalsSource'] as String?),
+        recordingMethod:
+            RecordingMethod.fromName(m['recordingMethod'] as String?),
       );
 
   final String id;
@@ -237,6 +283,12 @@ class Workout {
 
   /// Where the totals came from; see [WorkoutTotalsAttribution].
   final WorkoutTotalsAttribution totalsAttribution;
+
+  /// How the session was recorded; see [RecordingMethod].
+  final RecordingMethod recordingMethod;
+
+  /// Whether the user logged this workout by hand.
+  bool get isManualEntry => recordingMethod == RecordingMethod.manual;
 
   Duration get duration => end.difference(start);
   double get minutes => duration.inSeconds / 60;

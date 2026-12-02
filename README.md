@@ -88,6 +88,8 @@ returns no data.
 <uses-permission android:name="android.permission.health.READ_TOTAL_CALORIES_BURNED"/>
 <uses-permission android:name="android.permission.health.READ_BASAL_METABOLIC_RATE"/>
 <uses-permission android:name="android.permission.health.READ_DISTANCE"/>
+<!-- Only with requestAuthorization(..., includeHistory: true): data older than 30 days. -->
+<uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY"/>
 <!-- …and WRITE_* for anything you write -->
 
 <application …>
@@ -166,10 +168,30 @@ returns no data.
   to see which one the platform has. `heartRateVariability()` and
   `readiness()` choose it for you, and baselines are only built from one
   measure.
-- **History (Android).** Health Connect returns only the last 30 days of data
-  written before your app was granted access. Longer ranges come back short
-  without an error. `changes()` tokens also expire after about 30 days
-  (`SyncAnchorExpired`); call `changes()` with no anchor again to resync.
+- **History (Android).** By default Health Connect returns only the last 30
+  days of data written before your app was granted access. Longer ranges come
+  back short without an error. To read further back, declare
+  `READ_HEALTH_DATA_HISTORY` and request it:
+
+  ```dart
+  final r = await health.requestAuthorization(types, includeHistory: true);
+  if (r.history == AuthorizationStatus.unsupported) {
+    // This device's Health Connect has no history feature: 30 days only.
+  }
+  final h = await health.historyAuthorizationStatus(); // check later
+  ```
+
+  `r.history` is `null` when not requested and is not part of `allGranted`
+  or `anyDenied`. iOS has no such limit and always reports `authorized`.
+  `changes()` tokens still expire after about 30 days (`SyncAnchorExpired`);
+  call `changes()` with no anchor again to resync.
+- **Manual entries.** Every sample, sleep interval and workout has a
+  `recordingMethod` (`automatic`, `active`, `manual`, `unknown`) and an
+  `isManualEntry` getter. Android reads Health Connect's
+  `Metadata.recordingMethod`; iOS marks samples with
+  `HKMetadataKeyWasUserEntered` as `manual` (the Health app's "Add Data"
+  sets it) and everything else `unknown`. Values written with
+  `writeQuantity()` are marked manual on both platforms.
 
 ## Usage
 
@@ -182,6 +204,26 @@ final avg  = await health.statistics(HealthDataType.heartRate, DateRange.today()
                                      option: StatisticsOption.average);
 final kcal = await health.daily(HealthDataType.activeEnergyBurned, DateRange.lastWeek());
 ```
+
+#### Leaving out manual entries
+
+A typed-in "50,000 steps" can win a streak or wreck a baseline. Construct the
+client with `excludeManualEntries: true` to drop values the user entered by
+hand from raw samples, sleep, workouts, `statistics()`, `daily()` and every
+analytic built on them:
+
+```dart
+final health = HealthSyncClient(excludeManualEntries: true);
+final steps = await health.daily(HealthDataType.steps, DateRange.lastWeek());
+// Override per call:
+final all = await health.statistics(HealthDataType.steps, DateRange.today(),
+                                    excludeManual: false);
+```
+
+When a range holds manual entries, `statistics()` and `daily()` compute from
+the remaining raw samples (`deduplicated: false`) instead of the platform's
+de-duplicated aggregate; with none, the aggregate is used as usual.
+`changes()` is never filtered.
 
 ### Sleep
 
@@ -334,7 +376,6 @@ See [`doc/GAP_ANALYSIS.md`](doc/GAP_ANALYSIS.md) for the full list. In short:
 
 - Background delivery (`HKObserverQuery` + `enableBackgroundDelivery`, Health Connect + WorkManager)
 - Writing sleep sessions and workouts
-- Health Connect history permission (data older than 30 days)
 - Workout routes (GPS) and heart-rate zones
 - Menstrual cycle, mindfulness, ECG, VO₂ max, cardio fitness
 - Units preferences (imperial)

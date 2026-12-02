@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.core.net.toUri
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.aggregate.AggregateMetric
 import androidx.health.connect.client.changes.DeletionChange
@@ -92,6 +93,8 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
     private class PendingAuth(
         val contract: ActivityResultContract<Set<String>, Set<String>>,
         val requested: Map<String, Set<String>>,
+        /** Whether the history permission was asked for (null: not asked). */
+        val history: Boolean?,
     )
 
     private val client: HealthConnectClient by lazy { HealthConnectClient.getOrCreate(context) }
@@ -157,6 +160,7 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
                 // main thread; the reply below goes back on Main (scope's dispatcher).
                 val value: Any? = withContext(Dispatchers.Default) { when (call.method) {
                     "authorizationStatus" -> authorizationStatus(call.argument<String>("type")!!)
+                    "historyAuthorizationStatus" -> historyStatus(client.permissionController.getGrantedPermissions())
                     "quantity" -> quantity(call)
                     "sleep" -> sleep(call)
                     "workouts" -> workouts(call)
@@ -215,6 +219,7 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
     private fun requestAuthorization(call: MethodCall, result: MethodChannel.Result) {
         val read = call.argument<List<String>>("read") ?: emptyList()
         val write = call.argument<List<String>>("write") ?: emptyList()
+        val history = call.argument<Boolean>("history") == true
         val requested = mutableMapOf<String, MutableSet<String>>()
         read.forEach { t -> readPermission(t)?.let { requested.getOrPut(t) { mutableSetOf() }.add(it) } }
         write.forEach { t -> writePermission(t)?.let { requested.getOrPut(t) { mutableSetOf() }.add(it) } }
@@ -235,14 +240,19 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
                 val granted = client.permissionController.getGrantedPermissions()
                 // Extra permissions for the derived active-calories fallback. Kept out
                 // of `requested` so they don't affect activeEnergyBurned's status.
-                val extras = if ("activeEnergyBurned" in read) DERIVED_ACTIVE_PERMISSIONS else emptySet()
-                val all = requested.values.flatten().toSet() + extras
+                val derived = if ("activeEnergyBurned" in read) DERIVED_ACTIVE_PERMISSIONS else emptySet()
+                // History is asked for only where the device's Health Connect has
+                // the feature; elsewhere it is reported as unsupported.
+                val historyPerm = if (history && historySupported()) setOf(HISTORY_PERMISSION) else emptySet()
+                val all = requested.values.flatten().toSet() + derived + historyPerm
                 if (granted.containsAll(all)) {
-                    finishAuth { it.success(statusMap(requested, granted, unsupported)) }
+                    finishAuth { it.success(statusMap(requested, granted, unsupported, history)) }
                     return@launch
                 }
                 val contract = PermissionController.createRequestPermissionResultContract()
-                pendingAuth = PendingAuth(contract, requested + unsupported.associateWith { emptySet<String>() })
+                pendingAuth = PendingAuth(
+                    contract, requested + unsupported.associateWith { emptySet<String>() }, history,
+                )
                 val intent = contract.createIntent(act, all)
                 if (intent.action == ActivityResultContracts.RequestMultiplePermissions.ACTION_REQUEST_PERMISSIONS) {
                     // Android 14+: health permissions are runtime permissions and the
@@ -306,12 +316,13 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
             val granted = try {
                 client.permissionController.getGrantedPermissions()
             } catch (e: Exception) { justGranted }
-            finishAuth { it.success(statusMap(pending.requested, granted, emptyList())) }
+            finishAuth { it.success(statusMap(pending.requested, granted, emptyList(), pending.history)) }
         }
     }
 
     private fun statusMap(
         requested: Map<String, Set<String>>, granted: Set<String>, unsupported: List<String>,
+        history: Boolean?,
     ): Map<String, String> {
         val out = mutableMapOf<String, String>()
         for ((type, perms) in requested) {
@@ -322,7 +333,20 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
             }
         }
         unsupported.forEach { out[it] = "unsupported" }
+        // Not a data type: Dart reads it as AuthorizationResult.history.
+        if (history == true) out[HISTORY_KEY] = historyStatus(granted, denied = "denied")
         return out
+    }
+
+    private fun historySupported(): Boolean = try {
+        client.features.getFeatureStatus(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY) ==
+            HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+    } catch (e: Exception) { false }
+
+    private fun historyStatus(granted: Set<String>, denied: String = "notDetermined"): String = when {
+        !historySupported() -> "unsupported"
+        HISTORY_PERMISSION in granted -> "authorized"
+        else -> denied
     }
 
     private suspend fun authorizationStatus(type: String): String {
@@ -370,6 +394,7 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
                     "sourceName" to sourceName(r.metadata.dataOrigin.packageName),
                     "sourceId" to r.metadata.dataOrigin.packageName,
                     "device" to r.metadata.device?.model,
+                    "recordingMethod" to recordingMethod(r.metadata),
                 )
             }
 
@@ -492,10 +517,12 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
         val out = mutableListOf<Map<String, Any?>>()
         for (session in readAll(SleepSessionRecord::class, start, end)) {
             val pkg = session.metadata.dataOrigin.packageName
+            val method = recordingMethod(session.metadata)
             fun add(id: String, stage: String, s: Instant, e: Instant) = out.add(mapOf(
                 "id" to id, "stage" to stage,
                 "start" to s.toEpochMilli(), "end" to e.toEpochMilli(),
                 "sourceName" to sourceName(pkg), "sourceId" to pkg,
+                "recordingMethod" to method,
             ))
             if (session.stages.isEmpty()) {
                 add(session.metadata.id, "asleep", session.startTime, session.endTime)
@@ -573,9 +600,17 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
                     "distance" to distance?.value,
                     "averageHeartRate" to hr?.value,
                     "totalsSource" to WorkoutTotals.label(energy, distance, hr),
+                    "recordingMethod" to recordingMethod(w.metadata),
                 )
             }
         }
+    }
+
+    private fun recordingMethod(m: Metadata): String = when (m.recordingMethod) {
+        Metadata.RECORDING_METHOD_AUTOMATICALLY_RECORDED -> "automatic"
+        Metadata.RECORDING_METHOD_ACTIVELY_RECORDED -> "active"
+        Metadata.RECORDING_METHOD_MANUAL_ENTRY -> "manual"
+        else -> "unknown"
     }
 
     private fun exerciseName(type: Int): String = when (type) {
@@ -777,6 +812,9 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
     }
 
     companion object {
+        private const val HISTORY_PERMISSION = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY
+        /** Status-map key for the history permission; not a HealthDataType name. */
+        private const val HISTORY_KEY = "__history"
         private const val AUTH_REQUEST_CODE = 0x4EA1
 
         /** Sentinel for unknown methods, so notImplemented() is sent on Main. */

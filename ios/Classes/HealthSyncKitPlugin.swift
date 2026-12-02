@@ -44,6 +44,8 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
         switch call.method {
         case "requestAuthorization": requestAuthorization(args, reply)
         case "authorizationStatus": authorizationStatus(args, reply)
+        // HealthKit has no history limit: every past sample is readable.
+        case "historyAuthorizationStatus": reply("authorized")
         case "quantity": quantity(args, reply)
         case "sleep": sleep(args, reply)
         case "workouts": workouts(args, reply)
@@ -80,6 +82,7 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
             for name in Set(readNames + writeNames) {
                 statuses[name] = self.status(for: name, requestedWrite: writeNames.contains(name))
             }
+            if args["history"] as? Bool == true { statuses["__history"] = "authorized" }
             reply(statuses)
         }
     }
@@ -134,7 +137,13 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
             "sourceId": s.sourceRevision.source.bundleIdentifier,
         ]
         if let model = s.device?.model { m["device"] = model }
+        m["recordingMethod"] = recordingMethod(s)
         return m
+    }
+
+    /// HealthKit only marks user-entered samples; everything else is "unknown".
+    private static func recordingMethod(_ s: HKSample) -> String {
+        (s.metadata?[HKMetadataKeyWasUserEntered] as? Bool) == true ? "manual" : "unknown"
     }
 
     // MARK: - Sleep
@@ -158,6 +167,7 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
                     "end": Self.ms(s.endDate),
                     "sourceName": s.sourceRevision.source.name,
                     "sourceId": s.sourceRevision.source.bundleIdentifier,
+                    "recordingMethod": Self.recordingMethod(s),
                 ]
             })
         }
@@ -203,6 +213,7 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
             "start": ms(w.startDate),
             "end": ms(w.endDate),
             "sourceName": w.sourceRevision.source.name,
+            "recordingMethod": recordingMethod(w),
         ]
         if #available(iOS 16.0, *) {
             if let energy = w.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity() {
@@ -380,7 +391,8 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
         }
         let quantity = HKQuantity(unit: Self.unit(for: name), doubleValue: value / Self.scale(for: name))
         let sample = HKQuantitySample(type: type, quantity: quantity,
-                                      start: Self.date(args["start"]), end: Self.date(args["end"]))
+                                      start: Self.date(args["start"]), end: Self.date(args["end"]),
+                                      metadata: [HKMetadataKeyWasUserEntered: true])
         store.save(sample) { _, error in
             if let error {
                 let denied = (error as? HKError)?.code == .errorAuthorizationDenied

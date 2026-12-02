@@ -28,12 +28,29 @@ import '../source/live_health_source.dart';
 ///
 /// Pass a `MockHealthSource` to run the whole thing without a device.
 class HealthSyncClient {
-  HealthSyncClient({HealthSource? source, DateTime Function()? clock})
-      : source = source ?? const LiveHealthSource(),
+  HealthSyncClient({
+    HealthSource? source,
+    DateTime Function()? clock,
+    this.excludeManualEntries = false,
+  })  : source = source ?? const LiveHealthSource(),
         _clock = clock ?? DateTime.now;
 
   final HealthSource source;
   final DateTime Function() _clock;
+
+  /// Leave out values the user typed in ([RecordingMethod.manual]) from raw
+  /// samples, sleep, workouts, [statistics], [daily] and every analytic
+  /// built on them, so a mistyped "50,000 steps" can't win a streak or skew
+  /// a baseline. [changes] is never filtered: sync mirrors the store.
+  ///
+  /// iOS only flags samples written with `HKMetadataKeyWasUserEntered`
+  /// (the Health app's "Add Data" does); on Android the writing app sets
+  /// the recording method.
+  ///
+  /// When a range holds manual entries, [statistics] and [daily] compute
+  /// from the remaining raw samples (`deduplicated: false`) instead of
+  /// the platform's de-duplicated aggregates.
+  final bool excludeManualEntries;
 
   DateTime get _now => _clock();
 
@@ -54,6 +71,7 @@ class HealthSyncClient {
   Future<AuthorizationResult> requestAuthorization(
     Set<HealthDataType> read, {
     Set<HealthDataType> write = const {},
+    bool includeHistory = false,
   }) async {
     final a = await source.availability();
     if (!a.isAvailable) throw HealthDataNotAvailable(reason: a.name);
@@ -61,24 +79,44 @@ class HealthSyncClient {
     final r = read.where(supported.contains).toSet();
     final w = write.where(supported.contains).toSet();
     final unsupported = {...read, ...write}.difference({...r, ...w});
-    final native = r.isEmpty && w.isEmpty
+    final native = r.isEmpty && w.isEmpty && !includeHistory
         ? const AuthorizationResult({})
-        : await source.requestAuthorization(r, write: w);
+        : await source.requestAuthorization(r,
+            write: w, includeHistory: includeHistory);
     return AuthorizationResult({
       ...native.statuses,
       for (final t in unsupported) t: AuthorizationStatus.unsupported,
-    });
+    }, history: native.history);
   }
 
   Future<AuthorizationStatus> authorizationStatus(HealthDataType type) =>
       source.authorizationStatus(type);
 
+  /// Whether data older than 30 days is readable (Android's history
+  /// permission; request it with `requestAuthorization(...,
+  /// includeHistory: true)`). Always authorized on iOS.
+  Future<AuthorizationStatus> historyAuthorizationStatus() =>
+      source.historyAuthorizationStatus();
+
   Future<void> openHealthSettings() => source.openSettings();
 
   // ------------------------------------------------------------ Raw samples
 
-  Future<List<QuantitySample>> quantity(HealthDataType type, DateRange range) =>
-      source.quantity(type, range);
+  /// Raw samples, oldest first. Without manual entries when
+  /// [excludeManualEntries] is set.
+  Future<List<QuantitySample>> quantity(
+      HealthDataType type, DateRange range) async {
+    final samples = await source.quantity(type, range);
+    return excludeManualEntries ? _automatic(samples) : samples;
+  }
+
+  static List<QuantitySample> _automatic(List<QuantitySample> samples) =>
+      samples.any((s) => s.isManualEntry)
+          ? [
+              for (final s in samples)
+                if (!s.isManualEntry) s
+            ]
+          : samples;
 
   Future<List<QuantitySample>> steps(DateRange r) =>
       quantity(HealthDataType.steps, r);
@@ -140,23 +178,55 @@ class HealthSyncClient {
     ];
   }
 
-  Future<List<Workout>> workouts(DateRange r) => source.workouts(r);
+  Future<List<Workout>> workouts(DateRange r) async {
+    final w = await source.workouts(r);
+    return excludeManualEntries
+        ? [
+            for (final x in w)
+              if (!x.isManualEntry) x
+          ]
+        : w;
+  }
 
-  Future<List<SleepSample>> sleep(DateRange r) => source.sleep(r);
+  Future<List<SleepSample>> sleep(DateRange r) async {
+    final s = await source.sleep(r);
+    return excludeManualEntries
+        ? [
+            for (final x in s)
+              if (!x.isManualEntry) x
+          ]
+        : s;
+  }
+
+  /// Raw samples when manual entries must be left out of [type]'s
+  /// aggregate and some are present in [range]; `null` when the platform's
+  /// aggregate can be used as is.
+  Future<List<QuantitySample>?> _withoutManual(
+      HealthDataType type, DateRange range, bool? excludeManual) async {
+    if (!(excludeManual ?? excludeManualEntries)) return null;
+    final samples = await source.quantity(type, range);
+    return samples.any((s) => s.isManualEntry) ? _automatic(samples) : null;
+  }
 
   // ------------------------------------------------------------- Statistics
 
   /// One aggregate over [range]. Uses the platform's de-duplicated
   /// statistics when available, otherwise computes from raw samples
   /// (`deduplicated: false`).
+  ///
+  /// [excludeManual] overrides [excludeManualEntries] for this call.
   Future<StatisticsResult> statistics(
     HealthDataType type,
     DateRange range, {
     StatisticsOption option = StatisticsOption.sum,
+    bool? excludeManual,
   }) async {
-    final native = await source.statistics(type, range, option);
-    if (native != null) return native;
-    final samples = await source.quantity(type, range);
+    var samples = await _withoutManual(type, range, excludeManual);
+    if (samples == null) {
+      final native = await source.statistics(type, range, option);
+      if (native != null) return native;
+      samples = await source.quantity(type, range);
+    }
     final values = samples.values;
     final double? value = values.isEmpty
         ? null
@@ -184,16 +254,22 @@ class HealthSyncClient {
   /// One value per local day in [range]: summed for cumulative types,
   /// averaged for discrete ones (override with [option]). De-duplicated by
   /// the platform when it can; otherwise computed from raw samples.
+  ///
+  /// [excludeManual] overrides [excludeManualEntries] for this call.
   Future<List<DailyValue>> daily(
     HealthDataType type,
     DateRange range, {
     StatisticsOption? option,
+    bool? excludeManual,
   }) async {
     final opt = option ??
         (type.isCumulative ? StatisticsOption.sum : StatisticsOption.average);
-    final native = await source.dailyStatistics(type, range, opt);
-    if (native != null) return native;
-    final samples = await source.quantity(type, range);
+    var samples = await _withoutManual(type, range, excludeManual);
+    if (samples == null) {
+      final native = await source.dailyStatistics(type, range, opt);
+      if (native != null) return native;
+      samples = await source.quantity(type, range);
+    }
     if (opt == StatisticsOption.sum || opt == StatisticsOption.average) {
       return HealthStatistics.dailyValues(samples, type, range);
     }
@@ -227,7 +303,7 @@ class HealthSyncClient {
   }) async {
     final widened =
         DateRange(range.start.subtract(const Duration(hours: 18)), range.end);
-    final samples = await source.sleep(widened);
+    final samples = await sleep(widened);
     return SleepAnalytics.nights(samples, sourcePriority: sourcePriority)
         .where((n) => range.contains(n.end))
         .toList();
