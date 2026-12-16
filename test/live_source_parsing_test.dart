@@ -62,10 +62,12 @@ void main() {
         'read': ['steps'],
         'write': ['weight'],
         'history': false,
+        'background': false,
       });
       expect(r.statusFor(HealthDataType.steps), AuthorizationStatus.authorized);
       expect(r.statusFor(HealthDataType.sleep), AuthorizationStatus.denied);
       expect(r.history, isNull);
+      expect(r.background, isNull);
     });
 
     test('includeHistory is sent and __history parsed, not as a type',
@@ -87,6 +89,41 @@ void main() {
       expect(await live.historyAuthorizationStatus(),
           AuthorizationStatus.unsupported);
       expect(calls.single.method, 'historyAuthorizationStatus');
+    });
+
+    test('includeBackground is sent and __background parsed, not as a type',
+        () async {
+      final calls = mock((_) => {
+            'steps': 'authorized',
+            '__background': 'denied',
+          });
+      final r = await live.requestAuthorization({HealthDataType.steps},
+          includeBackground: true);
+      expect((calls.single.arguments as Map)['background'], isTrue);
+      expect((calls.single.arguments as Map)['history'], isFalse);
+      expect(r.background, AuthorizationStatus.denied);
+      expect(r.history, isNull);
+      expect(r.statuses.keys, [HealthDataType.steps]);
+      expect(r.allGranted, isTrue,
+          reason: 'background is not part of allGranted');
+    });
+
+    test('backgroundAuthorizationStatus', () async {
+      final calls = mock((_) => 'authorized');
+      expect(await live.backgroundAuthorizationStatus(),
+          AuthorizationStatus.authorized);
+      expect(calls.single.method, 'backgroundAuthorizationStatus');
+    });
+
+    test('isFeatureAvailable sends the feature name; null is false', () async {
+      final calls = mock((_) => true);
+      expect(
+          await live.isFeatureAvailable(HealthFeature.skinTemperature), isTrue);
+      expect(calls.single.method, 'isFeatureAvailable');
+      expect(calls.single.arguments, {'feature': 'skinTemperature'});
+      mock((_) => null);
+      expect(await live.isFeatureAvailable(HealthFeature.readInBackground),
+          isFalse);
     });
 
     test('authorizationStatus sends the type name', () async {
@@ -239,7 +276,8 @@ void main() {
     });
 
     test('last page has no token; bad input is rejected locally', () async {
-      final calls = mock((_) => {'samples': <Object?>[], 'nextPageToken': null});
+      final calls =
+          mock((_) => {'samples': <Object?>[], 'nextPageToken': null});
       final page = await live.quantityPage(HealthDataType.steps, range);
       expect(page.samples, isEmpty);
       expect(page.hasMore, isFalse);

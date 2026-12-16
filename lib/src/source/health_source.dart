@@ -24,6 +24,37 @@ enum HealthAvailability {
           orElse: () => HealthAvailability.unsupported);
 }
 
+/// Optional platform features whose availability depends on the device's
+/// Health Connect version (Android). Check with
+/// [HealthSource.isFeatureAvailable] before relying on one.
+enum HealthFeature {
+  /// Reading data older than 30 days (`READ_HEALTH_DATA_HISTORY`).
+  readHistory,
+
+  /// Reading while the app is in the background
+  /// (`READ_HEALTH_DATA_IN_BACKGROUND`).
+  readInBackground,
+
+  /// Skin temperature records.
+  skinTemperature,
+
+  /// Planned exercise sessions (training plans).
+  plannedExercise,
+
+  /// Mindfulness sessions.
+  mindfulnessSession,
+
+  /// Personal health records (medical data).
+  personalHealthRecords;
+
+  static HealthFeature? fromName(String? name) {
+    for (final f in values) {
+      if (f.name == name) return f;
+    }
+    return null;
+  }
+}
+
 /// The abstraction boundary over the platform health store.
 ///
 /// `LiveHealthSource` talks to HealthKit (iOS) or Health Connect (Android)
@@ -42,10 +73,16 @@ abstract interface class HealthSource {
   /// With [includeHistory], also asks for access to data older than 30 days
   /// (Health Connect's `READ_HEALTH_DATA_HISTORY`); the outcome is in
   /// [AuthorizationResult.history].
+  ///
+  /// With [includeBackground], also asks for permission to read while the
+  /// app is in the background (Health Connect's
+  /// `READ_HEALTH_DATA_IN_BACKGROUND`); the outcome is in
+  /// [AuthorizationResult.background].
   Future<AuthorizationResult> requestAuthorization(
     Set<HealthDataType> read, {
     Set<HealthDataType> write = const {},
     bool includeHistory = false,
+    bool includeBackground = false,
   });
 
   Future<AuthorizationStatus> authorizationStatus(HealthDataType type);
@@ -55,6 +92,19 @@ abstract interface class HealthSource {
   /// this device has no such feature; always
   /// [AuthorizationStatus.authorized] on iOS.
   Future<AuthorizationStatus> historyAuthorizationStatus();
+
+  /// Whether data can be read while the app is in the background: Android's
+  /// background-read permission. [AuthorizationStatus.unsupported] when
+  /// Health Connect on this device has no such feature; always
+  /// [AuthorizationStatus.authorized] on iOS.
+  Future<AuthorizationStatus> backgroundAuthorizationStatus();
+
+  /// Whether [feature] is available on this device. On Android this asks
+  /// Health Connect (older versions lack newer features); `false` when the
+  /// health store is unavailable. On iOS history, background reads and
+  /// mindfulness are always available, skin temperature from iOS 16; planned
+  /// exercise and personal health records report `false`.
+  Future<bool> isFeatureAvailable(HealthFeature feature);
 
   /// Raw samples of a quantity [type], oldest first.
   Future<List<QuantitySample>> quantity(HealthDataType type, DateRange range);

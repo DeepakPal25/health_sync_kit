@@ -7,7 +7,10 @@
 - **Structured error codes.** Every `HealthError` has a `code` (`HealthErrorCode`) and `isRetryable` (true for `rateLimitExceeded`, `deviceLocked`, `unavailable` and `authorizationInProgress`). `QueryFailed` gains `code` (`unknown` by default; part of equality).
 - New errors `RateLimitExceeded` (Health Connect quota; detected from the exception message) and `DeviceLocked` (iOS `errorDatabaseInaccessible`). Android also reports `TransactionTooLargeException` as `dataTooLarge`, `RemoteException` / `IOException` as `unavailable` and `IllegalArgumentException` as `invalidArgument`. iOS maps `errorHealthDataUnavailable` / `errorHealthDataRestricted` to `HealthDataNotAvailable` (reason `unsupported` / `restricted`) and `errorInvalidArgument` to `invalidArgument`.
 - `unsupported` errors without a type are now `QueryFailed(code: notSupported)`.
-- **Breaking:** exhaustive `switch`es over `HealthError` need cases for `RateLimitExceeded` and `DeviceLocked`. Custom `HealthSource` implementations must add `quantityPage()`.
+- **Background reads (Android).** `requestAuthorization(..., includeBackground: true)` also requests `READ_HEALTH_DATA_IN_BACKGROUND` when the device's Health Connect supports it; declare it in your manifest. The outcome is `AuthorizationResult.background` (`null` when not requested; `unsupported` without the feature; always `authorized` on iOS) and is not counted in `allGranted` / `denied` / `anyDenied`. New `backgroundAuthorizationStatus()`.
+- **Feature checks.** New `HealthFeature` enum and `isFeatureAvailable(feature)` on `HealthSyncClient` and `HealthSource`. Android asks Health Connect's feature API (`false` when Health Connect is unavailable); iOS reports history, background and mindfulness as available, skin temperature on iOS 16+, and planned exercise / personal health records as unavailable.
+- `MockHealthSource`: new `features` set simulates missing Health Connect features; `historySupported` and the new `backgroundSupported` are shortcuts over it.
+- **Breaking:** exhaustive `switch`es over `HealthError` need cases for `RateLimitExceeded` and `DeviceLocked`. Custom `HealthSource` implementations must add `quantityPage()`, `backgroundAuthorizationStatus()` and `isFeatureAvailable()`, and `requestAuthorization` gains `includeBackground`.
 
 ## 0.2.0 - 2026-12-03
 

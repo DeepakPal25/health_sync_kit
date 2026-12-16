@@ -37,16 +37,32 @@ class MockHealthSource implements HealthSource {
 
   HealthAvailability availabilityValue;
 
-  /// Whether permission requests are granted (the history permission
-  /// included).
+  /// Whether permission requests are granted (the history and background
+  /// permissions included).
   bool grantAll;
 
-  /// Whether the simulated Health Connect has the history feature. When
-  /// `false`, the history permission reports
-  /// [AuthorizationStatus.unsupported].
-  bool historySupported = true;
+  /// The features the simulated Health Connect has (all by default). Without
+  /// [HealthFeature.readHistory] / [HealthFeature.readInBackground], those
+  /// permissions report [AuthorizationStatus.unsupported].
+  Set<HealthFeature> features = HealthFeature.values.toSet();
+
+  /// Whether the simulated Health Connect has the history feature: a
+  /// shortcut for [HealthFeature.readHistory] in [features].
+  bool get historySupported => features.contains(HealthFeature.readHistory);
+  set historySupported(bool value) => value
+      ? features.add(HealthFeature.readHistory)
+      : features.remove(HealthFeature.readHistory);
+
+  /// Whether the simulated Health Connect has the background-read feature: a
+  /// shortcut for [HealthFeature.readInBackground] in [features].
+  bool get backgroundSupported =>
+      features.contains(HealthFeature.readInBackground);
+  set backgroundSupported(bool value) => value
+      ? features.add(HealthFeature.readInBackground)
+      : features.remove(HealthFeature.readInBackground);
 
   AuthorizationStatus? _history;
+  AuthorizationStatus? _background;
 
   final List<QuantitySample> _quantities = [];
   final List<SleepSample> _sleep = [];
@@ -197,6 +213,7 @@ class MockHealthSource implements HealthSource {
     Set<HealthDataType> read, {
     Set<HealthDataType> write = const {},
     bool includeHistory = false,
+    bool includeBackground = false,
   }) async {
     if (!availabilityValue.isAvailable) {
       throw HealthDataNotAvailable(reason: availabilityValue.name);
@@ -209,8 +226,11 @@ class MockHealthSource implements HealthSource {
           supported.contains(t) ? granted : AuthorizationStatus.unsupported;
     }
     if (includeHistory && historySupported) _history = granted;
+    if (includeBackground && backgroundSupported) _background = granted;
     return AuthorizationResult(out,
-        history: includeHistory ? await historyAuthorizationStatus() : null);
+        history: includeHistory ? await historyAuthorizationStatus() : null,
+        background:
+            includeBackground ? await backgroundAuthorizationStatus() : null);
   }
 
   @override
@@ -218,6 +238,16 @@ class MockHealthSource implements HealthSource {
       !historySupported
           ? AuthorizationStatus.unsupported
           : _history ?? AuthorizationStatus.notDetermined;
+
+  @override
+  Future<AuthorizationStatus> backgroundAuthorizationStatus() async =>
+      !backgroundSupported
+          ? AuthorizationStatus.unsupported
+          : _background ?? AuthorizationStatus.notDetermined;
+
+  @override
+  Future<bool> isFeatureAvailable(HealthFeature feature) async =>
+      availabilityValue.isAvailable && features.contains(feature);
 
   @override
   Future<AuthorizationStatus> authorizationStatus(HealthDataType type) async =>

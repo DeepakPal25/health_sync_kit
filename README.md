@@ -92,6 +92,8 @@ returns no data.
 <uses-permission android:name="android.permission.health.READ_DISTANCE"/>
 <!-- Only with requestAuthorization(..., includeHistory: true): data older than 30 days. -->
 <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY"/>
+<!-- Only with requestAuthorization(..., includeBackground: true): reads while the app is in the background. -->
+<uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"/>
 <!-- …and WRITE_* for anything you write -->
 
 <application …>
@@ -187,6 +189,29 @@ returns no data.
   or `anyDenied`. iOS has no such limit and always reports `authorized`.
   `changes()` tokens still expire after about 30 days (`SyncAnchorExpired`);
   call `changes()` with no anchor again to resync.
+- **Background reads (Android).** Health Connect rejects reads made while
+  your app is in the background (for example from WorkManager) unless the app
+  holds `READ_HEALTH_DATA_IN_BACKGROUND`. Without it they fail with
+  `AuthorizationDenied`. Declare it and request it:
+
+  ```dart
+  final r = await health.requestAuthorization(types, includeBackground: true);
+  if (r.background != AuthorizationStatus.authorized) {
+    // Sync only while the app is in the foreground.
+  }
+  final b = await health.backgroundAuthorizationStatus(); // e.g. inside a worker
+  ```
+
+  As with `history`, `r.background` is `null` when not requested, is
+  `unsupported` when the device's Health Connect lacks the feature, and is not
+  part of `allGranted` or `anyDenied`. iOS always reports `authorized`.
+- **Feature checks.** `isFeatureAvailable(HealthFeature.x)` reports whether
+  the platform supports `readHistory`, `readInBackground`, `skinTemperature`,
+  `plannedExercise`, `mindfulnessSession` or `personalHealthRecords`. Android
+  asks Health Connect and returns `false` when Health Connect is unavailable or
+  needs an update. On iOS, history, background reads and mindfulness are always
+  available, skin temperature needs iOS 16, and planned exercise and personal
+  health records report `false`.
 - **Manual entries.** Every sample, sleep interval and workout has a
   `recordingMethod` (`automatic`, `active`, `manual`, `unknown`) and an
   `isManualEntry` getter. Android reads Health Connect's

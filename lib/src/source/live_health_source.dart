@@ -97,9 +97,10 @@ class LiveHealthSource implements HealthSource {
     Set<HealthDataType> read, {
     Set<HealthDataType> write = const {},
     bool includeHistory = false,
+    bool includeBackground = false,
   }) {
-    final run = _authQueue
-        .then((_) => _requestAuthorization(read, write, includeHistory));
+    final run = _authQueue.then((_) =>
+        _requestAuthorization(read, write, includeHistory, includeBackground));
     // The next request waits for this one whether it succeeds or fails.
     _authQueue = run.then<void>((_) {}, onError: (Object _) {});
     return run;
@@ -109,11 +110,13 @@ class LiveHealthSource implements HealthSource {
     Set<HealthDataType> read,
     Set<HealthDataType> write,
     bool includeHistory,
+    bool includeBackground,
   ) async {
     final raw = await _invoke<Map<Object?, Object?>>('requestAuthorization', {
       'read': [for (final t in read) t.name],
       'write': [for (final t in write) t.name],
       'history': includeHistory,
+      'background': includeBackground,
     });
     return parseAuthorizationResult(raw);
   }
@@ -123,8 +126,19 @@ class LiveHealthSource implements HealthSource {
       AuthorizationStatus.fromName(
           await _invoke<String>('historyAuthorizationStatus'));
 
+  @override
+  Future<AuthorizationStatus> backgroundAuthorizationStatus() async =>
+      AuthorizationStatus.fromName(
+          await _invoke<String>('backgroundAuthorizationStatus'));
+
+  @override
+  Future<bool> isFeatureAvailable(HealthFeature feature) async =>
+      await _invoke<bool>('isFeatureAvailable', {'feature': feature.name}) ??
+      false;
+
   /// Parses the native permission reply: one entry per type name, plus the
-  /// history permission under `__history` when it was requested.
+  /// history permission under `__history` and the background-read
+  /// permission under `__background` when they were requested.
   @visibleForTesting
   static AuthorizationResult parseAuthorizationResult(
       Map<Object?, Object?>? raw) {
@@ -135,10 +149,12 @@ class LiveHealthSource implements HealthSource {
         statuses[type] = AuthorizationStatus.fromName(v as String?);
       }
     });
-    final history = raw?['__history'] as String?;
+    AuthorizationStatus? special(String key) => switch (raw?[key]) {
+          final String name => AuthorizationStatus.fromName(name),
+          _ => null,
+        };
     return AuthorizationResult(statuses,
-        history:
-            history == null ? null : AuthorizationStatus.fromName(history));
+        history: special('__history'), background: special('__background'));
   }
 
   @override
