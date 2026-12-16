@@ -50,7 +50,7 @@ print('${night?.summary.sleepScore} sleep · ${ready.score} ${ready.label} · $s
 
 ```yaml
 dependencies:
-  health_sync_kit: ^0.3.0
+  health_sync_kit: ^0.4.0
 ```
 
 ### iOS (HealthKit)
