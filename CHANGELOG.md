@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 - Unreleased
+
+- **Paged and limited reads.** `HealthSyncClient.quantityPages()` streams raw samples one page at a time, oldest or newest first, and only reads the next page when it is consumed. `newest(type, count:)` returns the N most recent samples and `latest(type)` the most recent one (for example the current weight); both read only as many pages as needed and look back `defaultLookback` (five years) unless given a range. `excludeManualEntries` applies per page.
+- New `HealthSource.quantityPage()` and `QuantityPage` (`samples`, `nextPageToken`, `hasMore`). Android uses Health Connect page tokens (`pageSize` counts records, so heart-rate series can yield more samples). iOS pages with a start-date cursor, so samples sharing a start date are neither skipped nor repeated. `MockHealthSource` pages by offset.
+- **Structured error codes.** Every `HealthError` has a `code` (`HealthErrorCode`) and `isRetryable` (true for `rateLimitExceeded`, `deviceLocked`, `unavailable` and `authorizationInProgress`). `QueryFailed` gains `code` (`unknown` by default; part of equality).
+- New errors `RateLimitExceeded` (Health Connect quota; detected from the exception message) and `DeviceLocked` (iOS `errorDatabaseInaccessible`). Android also reports `TransactionTooLargeException` as `dataTooLarge`, `RemoteException` / `IOException` as `unavailable` and `IllegalArgumentException` as `invalidArgument`. iOS maps `errorHealthDataUnavailable` / `errorHealthDataRestricted` to `HealthDataNotAvailable` (reason `unsupported` / `restricted`) and `errorInvalidArgument` to `invalidArgument`.
+- `unsupported` errors without a type are now `QueryFailed(code: notSupported)`.
+- **Breaking:** exhaustive `switch`es over `HealthError` need cases for `RateLimitExceeded` and `DeviceLocked`. Custom `HealthSource` implementations must add `quantityPage()`.
+
 ## 0.2.0 - 2026-12-03
 
 - **Health Connect history permission.** `requestAuthorization(..., includeHistory: true)` also requests `READ_HEALTH_DATA_HISTORY` (data older than 30 days) when the device's Health Connect supports it; declare it in your manifest. The outcome is `AuthorizationResult.history` (`null` when not requested; `unsupported` on Health Connect without the feature; always `authorized` on iOS) and is not counted in `allGranted` / `denied` / `anyDenied`. New `historyAuthorizationStatus()`.

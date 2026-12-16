@@ -40,6 +40,8 @@ print('${night?.summary.sleepScore} sleep · ${ready.score} ${ready.label} · $s
 | **De-duplicated statistics** | `daily()` and `statistics()` use `HKStatisticsCollectionQuery` / Health Connect aggregates, which merge overlapping sources. They fall back to raw samples (flagged `deduplicated: false`) when the platform can't aggregate a type. |
 | **Sleep that's actually right** | Nights are grouped across midnight and attributed to the wake-up date. One source is chosen per night, preferring the staged one. `inBed` is never counted as sleep. Naps are separated out. |
 | **Analytics** | Sleep score, efficiency, circular bedtime/wake consistency, sleep debt, social jetlag; activity score, streaks (today-aware), longest streak; readiness from HRV and resting-HR baselines; acute:chronic training load; z-score anomalies; time-based trends, EMA, percentiles. |
+| **Paged & latest reads** | `quantityPages()` streams long ranges page by page; `newest(count:)` and `latest()` read only as far back as needed. |
+| **Error codes** | Every `HealthError` has a `code` (`HealthErrorCode`) and `isRetryable`, including rate limits and a locked device. |
 | **Incremental sync** | `changes()` uses `HKAnchoredObjectQuery` / Health Connect change tokens: new and deleted samples since your last anchor. |
 | **Writing** | `writeQuantity()` for steps, active energy, water and weight on Android, and any quantity type on iOS. |
 | **Testable** | `HealthSource` is the seam. `MockHealthSource` (and `.synthetic()` with realistic, seeded data) powers tests, previews and demos. |
@@ -204,6 +206,53 @@ final avg  = await health.statistics(HealthDataType.heartRate, DateRange.today()
                                      option: StatisticsOption.average);
 final kcal = await health.daily(HealthDataType.activeEnergyBurned, DateRange.lastWeek());
 ```
+
+#### Paged and latest reads
+
+`quantity()` loads a whole range into memory in one call. For months of
+heart rate, read it page by page instead: pages are fetched only as you
+consume the stream, and cancelling stops the reads.
+
+```dart
+await for (final page in health.quantityPages(
+    HealthDataType.heartRate, DateRange.lastDays(90), pageSize: 500)) {
+  await db.insertAll(page);
+}
+
+final weight = await health.latest(HealthDataType.weight);       // or null
+final last10 = await health.newest(HealthDataType.restingHeartRate, count: 10);
+```
+
+`pageSize` (1–5,000) counts platform records. On Android a heart-rate record
+is a series, so a page can hold more samples than `pageSize`. `newest()` and
+`latest()` look back five years by default; pass `range:` to change that.
+
+#### Handling errors
+
+All failures are a `HealthError`. Switch on the type, or use its `code` and
+`isRetryable`:
+
+```dart
+try {
+  await health.steps(DateRange.lastWeek());
+} on HealthError catch (e) {
+  if (e.isRetryable) {
+    // rateLimitExceeded, deviceLocked, unavailable, authorizationInProgress
+    scheduleRetry();
+  } else {
+    showMessage(e.recoverySuggestion);
+  }
+}
+```
+
+| `HealthErrorCode` | When |
+|---|---|
+| `rateLimitExceeded` | Health Connect read/write quota used up (`RateLimitExceeded`). Back off and retry later. |
+| `deviceLocked` | iOS: the protected health store can't be read while the device is locked (`DeviceLocked`). |
+| `unavailable` | Health Connect service temporarily unreachable (IPC or I/O failure). |
+| `dataTooLarge` | The reply was too big to transfer. Use `quantityPages()` or a shorter range. |
+| `invalidArgument` | The platform rejected the request (for example a bad page token). |
+| `permissionDenied`, `notAvailable`, `notSupported`, `anchorExpired`, `authorizationInProgress`, `unknown` | The existing typed errors. |
 
 #### Leaving out manual entries
 

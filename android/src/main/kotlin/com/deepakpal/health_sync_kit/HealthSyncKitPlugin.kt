@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.RemoteException
+import android.os.TransactionTooLargeException
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
@@ -162,6 +164,7 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
                     "authorizationStatus" -> authorizationStatus(call.argument<String>("type")!!)
                     "historyAuthorizationStatus" -> historyStatus(client.permissionController.getGrantedPermissions())
                     "quantity" -> quantity(call)
+                    "quantityPage" -> quantityPage(call)
                     "sleep" -> sleep(call)
                     "workouts" -> workouts(call)
                     "statistics" -> statistics(call)
@@ -178,12 +181,33 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
             } catch (e: SecurityException) {
                 result.error("denied", e.message, mapOf("type" to call.argument<String>("type")))
             } catch (e: Exception) {
-                result.error("queryFailed", e.message ?: e.toString(), null)
+                result.error(errorCode(e), e.message ?: e.toString(), null)
             }
         }
     }
 
     private class Unsupported(val type: String?) : Exception("Unsupported data type $type")
+
+    /**
+     * The channel error code for a failed query. Health Connect reports rate
+     * limits only in the message (ERROR_RATE_LIMIT_EXCEEDED surfaces as an
+     * IllegalStateException or RemoteException), so the cause chain is checked
+     * for it first.
+     */
+    private fun errorCode(e: Throwable): String {
+        var t: Throwable? = e
+        while (t != null) {
+            val msg = t.message?.lowercase().orEmpty()
+            if ("rate limit" in msg || "quota" in msg) return "rateLimited"
+            t = t.cause
+        }
+        return when (e) {
+            is TransactionTooLargeException -> "dataTooLarge" // before RemoteException
+            is RemoteException, is java.io.IOException -> "unavailable"
+            is IllegalArgumentException -> "invalidArgument"
+            else -> "queryFailed"
+        }
+    }
     private class AnchorExpired : Exception()
 
     // -------------------------------------------------------------- Availability
@@ -510,6 +534,35 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
         return readAll(cls, start, end)
             .flatMap { toSamples(type, it) }
             .sortedBy { it["start"] as Long }
+    }
+
+    /**
+     * One page of records, expanded to samples. `pageSize` counts records, so
+     * a heart-rate series record yields several samples. Health Connect keeps
+     * the order inside the page token; `newestFirst` only applies to the
+     * first page.
+     */
+    private suspend fun quantityPage(call: MethodCall): Map<String, Any?> {
+        val type = call.argument<String>("type")!!
+        val cls = recordClass(type)
+        if (cls == null || type == "sleep" || type == "workouts") throw Unsupported(type)
+        val (start, end) = range(call)
+        val newestFirst = call.argument<Boolean>("newestFirst") ?: false
+        val response = client.readRecords(
+            ReadRecordsRequest(
+                recordType = cls,
+                timeRangeFilter = TimeRangeFilter.between(start, end),
+                ascendingOrder = !newestFirst,
+                pageSize = call.argument<Number>("pageSize")?.toInt() ?: 1000,
+                pageToken = call.argument<String>("pageToken"),
+            )
+        )
+        val samples = response.records.flatMap { toSamples(type, it) }
+        return mapOf(
+            "samples" to if (newestFirst) samples.sortedByDescending { it["start"] as Long }
+                else samples.sortedBy { it["start"] as Long },
+            "nextPageToken" to response.pageToken,
+        )
     }
 
     private suspend fun sleep(call: MethodCall): List<Map<String, Any?>> {

@@ -236,6 +236,31 @@ class MockHealthSource implements HealthSource {
       ..sort((a, b) => a.start.compareTo(b.start));
   }
 
+  /// Pages by offset: the token is the index of the next sample.
+  @override
+  Future<QuantityPage> quantityPage(
+    HealthDataType type,
+    DateRange range, {
+    String? pageToken,
+    int pageSize = QuantityPage.defaultSize,
+    bool newestFirst = false,
+  }) async {
+    if (!type.isQuantity) throw UnsupportedDataType(type);
+    checkPageSize(pageSize);
+    final offset = pageToken == null ? 0 : int.tryParse(pageToken);
+    if (offset == null || offset < 0) {
+      throw const QueryFailed('invalid page token',
+          code: HealthErrorCode.invalidArgument);
+    }
+    final all = await quantity(type, range);
+    final ordered = newestFirst ? all.reversed.toList() : all;
+    final end = offset + pageSize;
+    return QuantityPage(
+      ordered.skip(offset).take(pageSize).toList(),
+      nextPageToken: end < ordered.length ? '$end' : null,
+    );
+  }
+
   @override
   Future<List<SleepSample>> sleep(DateRange range) async {
     _guard(HealthDataType.sleep);

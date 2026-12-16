@@ -212,6 +212,45 @@ void main() {
     });
   });
 
+  group('quantityPage', () {
+    test('sends paging arguments and parses the page', () async {
+      final t = DateTime(2026, 3, 2, 8);
+      final calls = mock((_) => {
+            'samples': [
+              {'id': 'a', 'value': 70, 'start': ms(t), 'end': ms(t)},
+            ],
+            'nextPageToken': 'tok2',
+          });
+      final page = await live.quantityPage(HealthDataType.weight, range,
+          pageToken: 'tok1', pageSize: 50, newestFirst: true);
+      expect(calls.single.method, 'quantityPage');
+      expect(calls.single.arguments, {
+        'type': 'weight',
+        'start': ms(range.start),
+        'end': ms(range.end),
+        'pageToken': 'tok1',
+        'pageSize': 50,
+        'newestFirst': true,
+      });
+      expect(page.samples.single.type, HealthDataType.weight);
+      expect(page.samples.single.value, 70.0);
+      expect(page.nextPageToken, 'tok2');
+      expect(page.hasMore, isTrue);
+    });
+
+    test('last page has no token; bad input is rejected locally', () async {
+      final calls = mock((_) => {'samples': <Object?>[], 'nextPageToken': null});
+      final page = await live.quantityPage(HealthDataType.steps, range);
+      expect(page.samples, isEmpty);
+      expect(page.hasMore, isFalse);
+      await expectLater(live.quantityPage(HealthDataType.sleep, range),
+          throwsA(const UnsupportedDataType(HealthDataType.sleep)));
+      expect(() => live.quantityPage(HealthDataType.steps, range, pageSize: 0),
+          throwsArgumentError);
+      expect(calls, hasLength(1));
+    });
+  });
+
   group('statistics parsing', () {
     test('sends type, option and range; returns the value', () async {
       final calls = mock((_) => {'supported': true, 'value': 61});
@@ -343,8 +382,24 @@ void main() {
     test('unsupported with a type → UnsupportedDataType, else QueryFailed', () {
       expect(map('unsupported', details: {'type': 'heartRateVariabilitySDNN'}),
           const UnsupportedDataType(HealthDataType.heartRateVariabilitySDNN));
-      expect(map('unsupported', message: 'nope'), const QueryFailed('nope'));
-      expect(map('unsupported'), const QueryFailed('unsupported'));
+      expect(map('unsupported', message: 'nope'),
+          const QueryFailed('nope', code: HealthErrorCode.notSupported));
+      expect(map('unsupported').code, HealthErrorCode.notSupported);
+    });
+
+    test('rate limit, locked device and transient codes', () {
+      expect(map('rateLimited', message: 'quota'),
+          const RateLimitExceeded('quota'));
+      expect(map('deviceLocked'), const DeviceLocked());
+      expect(map('unavailable', message: 'binder died'),
+          const QueryFailed('binder died', code: HealthErrorCode.unavailable));
+      expect(map('invalidArgument').code, HealthErrorCode.invalidArgument);
+      expect(map('dataTooLarge').code, HealthErrorCode.dataTooLarge);
+      expect(map('rateLimited').isRetryable, isTrue);
+      expect(map('deviceLocked').isRetryable, isTrue);
+      expect(map('unavailable').isRetryable, isTrue);
+      expect(map('invalidArgument').isRetryable, isFalse);
+      expect(map('queryFailed').code, HealthErrorCode.unknown);
     });
 
     test('anchorExpired and authInProgress', () {

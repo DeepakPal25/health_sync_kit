@@ -25,12 +25,26 @@ HealthError mapHealthPlatformError(PlatformException e) {
       return AuthorizationDenied([if (type != null) type]);
     case 'unsupported':
       return type == null
-          ? QueryFailed(e.message ?? 'unsupported')
+          ? QueryFailed(e.message ?? 'unsupported',
+              code: HealthErrorCode.notSupported)
           : UnsupportedDataType(type);
     case 'anchorExpired':
       return const SyncAnchorExpired();
     case 'authInProgress':
       return const AuthorizationInProgress();
+    case 'rateLimited':
+      return RateLimitExceeded(e.message);
+    case 'deviceLocked':
+      return const DeviceLocked();
+    case 'unavailable':
+      return QueryFailed(e.message ?? 'unavailable',
+          code: HealthErrorCode.unavailable);
+    case 'invalidArgument':
+      return QueryFailed(e.message ?? 'invalid argument',
+          code: HealthErrorCode.invalidArgument);
+    case 'dataTooLarge':
+      return QueryFailed(e.message ?? 'data too large',
+          code: HealthErrorCode.dataTooLarge);
     default:
       return QueryFailed(e.message ?? e.code);
   }
@@ -142,6 +156,33 @@ class LiveHealthSource implements HealthSource {
       for (final m in _maps(raw))
         QuantitySample.fromMap({...m, 'type': type.name}),
     ];
+  }
+
+  @override
+  Future<QuantityPage> quantityPage(
+    HealthDataType type,
+    DateRange range, {
+    String? pageToken,
+    int pageSize = QuantityPage.defaultSize,
+    bool newestFirst = false,
+  }) async {
+    if (!type.isQuantity) throw UnsupportedDataType(type);
+    checkPageSize(pageSize);
+    final raw = await _invoke<Map<Object?, Object?>>('quantityPage', {
+      'type': type.name,
+      ..._range(range),
+      'pageToken': pageToken,
+      'pageSize': pageSize,
+      'newestFirst': newestFirst,
+    });
+    if (raw == null) throw const QueryFailed('no response');
+    return QuantityPage(
+      [
+        for (final m in _maps(raw['samples'] as List<Object?>?))
+          QuantitySample.fromMap({...m, 'type': type.name}),
+      ],
+      nextPageToken: raw['nextPageToken'] as String?,
+    );
   }
 
   @override

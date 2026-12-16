@@ -88,6 +88,36 @@ class QuantitySample {
   String toString() => 'QuantitySample(${type.name}: $value $unit @ $start)';
 }
 
+/// One page of a paged quantity read (`HealthSource.quantityPage`).
+class QuantityPage {
+  const QuantityPage(this.samples, {this.nextPageToken});
+
+  /// The page size used when none is given.
+  static const defaultSize = 1000;
+
+  /// The largest page size the platforms accept (Health Connect's limit).
+  static const maxSize = 5000;
+
+  final List<QuantitySample> samples;
+
+  /// Opaque token for the next page; `null` on the last page.
+  final String? nextPageToken;
+
+  bool get hasMore => nextPageToken != null;
+
+  @override
+  String toString() =>
+      'QuantityPage(${samples.length} samples, hasMore: $hasMore)';
+}
+
+/// Throws `ArgumentError` unless 1 <= [pageSize] <= [QuantityPage.maxSize].
+void checkPageSize(int pageSize) {
+  if (pageSize < 1 || pageSize > QuantityPage.maxSize) {
+    throw ArgumentError.value(
+        pageSize, 'pageSize', 'must be 1..${QuantityPage.maxSize}');
+  }
+}
+
 /// A paired blood-pressure reading.
 class BloodPressureReading {
   const BloodPressureReading({

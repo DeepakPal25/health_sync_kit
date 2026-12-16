@@ -59,6 +59,22 @@ abstract interface class HealthSource {
   /// Raw samples of a quantity [type], oldest first.
   Future<List<QuantitySample>> quantity(HealthDataType type, DateRange range);
 
+  /// One page of raw samples of a quantity [type]: oldest first, or newest
+  /// first with [newestFirst]. Pass the previous page's
+  /// [QuantityPage.nextPageToken] as [pageToken] (with the same [type],
+  /// [range] and [newestFirst]) to read the next page.
+  ///
+  /// [pageSize] (1–5,000) bounds the number of platform records per page.
+  /// On Android a series record (heart rate) can hold many samples, so a
+  /// page may contain more than [pageSize] samples there.
+  Future<QuantityPage> quantityPage(
+    HealthDataType type,
+    DateRange range, {
+    String? pageToken,
+    int pageSize = QuantityPage.defaultSize,
+    bool newestFirst = false,
+  });
+
   Future<List<SleepSample>> sleep(DateRange range);
 
   Future<List<Workout>> workouts(DateRange range);
