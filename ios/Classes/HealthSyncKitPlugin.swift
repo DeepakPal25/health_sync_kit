@@ -35,6 +35,11 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
             result(Array(Self.quantityIds.keys).sorted() + ["sleep", "workouts"])
             return
         }
+        if call.method == "isFeatureAvailable" {
+            result(HKHealthStore.isHealthDataAvailable()
+                   && Self.featureAvailable(args["feature"] as? String))
+            return
+        }
         guard HKHealthStore.isHealthDataAvailable() else {
             result(FlutterError(code: "notAvailable", message: "HealthKit is not available",
                                 details: ["reason": "unsupported"]))
@@ -46,7 +51,10 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
         case "authorizationStatus": authorizationStatus(args, reply)
         // HealthKit has no history limit: every past sample is readable.
         case "historyAuthorizationStatus": reply("authorized")
+        // HealthKit reads work in the background (while the device is unlocked).
+        case "backgroundAuthorizationStatus": reply("authorized")
         case "quantity": quantity(args, reply)
+        case "quantityPage": quantityPage(args, reply)
         case "sleep": sleep(args, reply)
         case "workouts": workouts(args, reply)
         case "statistics": statistics(args, reply)
@@ -83,6 +91,7 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
                 statuses[name] = self.status(for: name, requestedWrite: writeNames.contains(name))
             }
             if args["history"] as? Bool == true { statuses["__history"] = "authorized" }
+            if args["background"] as? Bool == true { statuses["__background"] = "authorized" }
             reply(statuses)
         }
     }
@@ -125,6 +134,69 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
             })
         }
         store.execute(query)
+    }
+
+    /// One page of samples. HealthKit has no page tokens, so the token is a
+    /// cursor: "<start date>|<uuids>", the last start date returned and the
+    /// samples at that date already returned. The next page starts at that
+    /// date (inclusive) and leaves those samples out, so samples sharing a
+    /// start date are neither skipped nor repeated.
+    private func quantityPage(_ args: [String: Any], _ reply: @escaping (Any?) -> Void) {
+        guard let name = args["type"] as? String, let type = Self.quantityType(name) else {
+            reply(Self.unsupported(args["type"])); return
+        }
+        let unit = Self.unit(for: name)
+        let scale = Self.scale(for: name)
+        let pageSize = max(1, (args["pageSize"] as? NSNumber)?.intValue ?? 1000)
+        let newestFirst = (args["newestFirst"] as? Bool) ?? false
+        var predicates = [HKQuery.predicateForSamples(withStart: Self.date(args["start"]),
+                                                      end: Self.date(args["end"]),
+                                                      options: .strictStartDate)]
+        var cursor: (date: Date, seen: Set<UUID>)?
+        if let token = args["pageToken"] as? String {
+            guard let parsed = Self.parseCursor(token) else {
+                reply(FlutterError(code: "invalidArgument", message: "Invalid page token",
+                                   details: nil)); return
+            }
+            cursor = parsed
+            predicates.append(NSPredicate(format: newestFirst ? "%K <= %@" : "%K >= %@",
+                                          HKPredicateKeyPathStartDate, parsed.date as NSDate))
+            if !parsed.seen.isEmpty {
+                predicates.append(NSCompoundPredicate(notPredicateWithSubpredicate:
+                    HKQuery.predicateForObjects(with: parsed.seen)))
+            }
+        }
+        let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: !newestFirst)
+        let query = HKSampleQuery(sampleType: type,
+                                  predicate: NSCompoundPredicate(andPredicateWithSubpredicates: predicates),
+                                  limit: pageSize + 1, sortDescriptors: [sort]) { _, samples, error in
+            if let error { reply(Self.queryFailed(error)); return }
+            let all = samples as? [HKQuantitySample] ?? []
+            let page = Array(all.prefix(pageSize))
+            var next: String?
+            if all.count > pageSize, let last = page.last {
+                var seen = Set(page.filter { $0.startDate == last.startDate }.map { $0.uuid })
+                if let cursor, cursor.date == last.startDate { seen.formUnion(cursor.seen) }
+                next = "\(last.startDate.timeIntervalSinceReferenceDate)|"
+                    + seen.map { $0.uuidString }.joined(separator: ",")
+            }
+            reply([
+                "samples": page.map { Self.encode($0, unit: unit, scale: scale) },
+                "nextPageToken": next.map { $0 as Any } ?? NSNull(),
+            ])
+        }
+        store.execute(query)
+    }
+
+    private static func parseCursor(_ token: String) -> (date: Date, seen: Set<UUID>)? {
+        let parts = token.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, let t = Double(parts[0]) else { return nil }
+        var seen = Set<UUID>()
+        for id in parts[1].split(separator: ",") {
+            guard let uuid = UUID(uuidString: String(id)) else { return nil }
+            seen.insert(uuid)
+        }
+        return (Date(timeIntervalSinceReferenceDate: t), seen)
     }
 
     private static func encode(_ s: HKQuantitySample, unit: HKUnit, scale: Double) -> [String: Any] {
@@ -406,6 +478,20 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
 
     // MARK: - Type & unit mapping
 
+    /// Whether HealthKit offers a HealthFeature (Dart name) on this OS version.
+    private static func featureAvailable(_ name: String?) -> Bool {
+        switch name {
+        case "readHistory", "readInBackground", "mindfulnessSession": return true
+        // Sleeping wrist temperature arrived in iOS 16.
+        case "skinTemperature":
+            if #available(iOS 16.0, *) { return true }
+            return false
+        // Planned workouts (WorkoutKit) and clinical records aren't exposed
+        // through this plugin.
+        default: return false
+        }
+    }
+
     private static let quantityIds: [String: HKQuantityTypeIdentifier] = [
         "steps": .stepCount,
         "distanceWalkingRunning": .distanceWalkingRunning,
@@ -493,9 +579,23 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
     private static func ms(_ d: Date) -> Int64 { Int64(d.timeIntervalSince1970 * 1000) }
 
     private static func queryFailed(_ error: Error) -> FlutterError {
-        let denied = (error as? HKError)?.code == .errorAuthorizationDenied
-        return FlutterError(code: denied ? "denied" : "queryFailed",
-                            message: error.localizedDescription, details: nil)
+        let message = error.localizedDescription
+        switch (error as? HKError)?.code {
+        case .errorAuthorizationDenied?:
+            return FlutterError(code: "denied", message: message, details: nil)
+        case .errorDatabaseInaccessible?: // protected data while the device is locked
+            return FlutterError(code: "deviceLocked", message: message, details: nil)
+        case .errorHealthDataUnavailable?:
+            return FlutterError(code: "notAvailable", message: message,
+                                details: ["reason": "unsupported"])
+        case .errorHealthDataRestricted?:
+            return FlutterError(code: "notAvailable", message: message,
+                                details: ["reason": "restricted"])
+        case .errorInvalidArgument?:
+            return FlutterError(code: "invalidArgument", message: message, details: nil)
+        default:
+            return FlutterError(code: "queryFailed", message: message, details: nil)
+        }
     }
 
     /// "No data" is an empty result, not a failure. `errorNoData` is iOS 14+

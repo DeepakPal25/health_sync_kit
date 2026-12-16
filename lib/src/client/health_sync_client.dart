@@ -72,6 +72,7 @@ class HealthSyncClient {
     Set<HealthDataType> read, {
     Set<HealthDataType> write = const {},
     bool includeHistory = false,
+    bool includeBackground = false,
   }) async {
     final a = await source.availability();
     if (!a.isAvailable) throw HealthDataNotAvailable(reason: a.name);
@@ -79,14 +80,17 @@ class HealthSyncClient {
     final r = read.where(supported.contains).toSet();
     final w = write.where(supported.contains).toSet();
     final unsupported = {...read, ...write}.difference({...r, ...w});
-    final native = r.isEmpty && w.isEmpty && !includeHistory
-        ? const AuthorizationResult({})
-        : await source.requestAuthorization(r,
-            write: w, includeHistory: includeHistory);
+    final native =
+        r.isEmpty && w.isEmpty && !includeHistory && !includeBackground
+            ? const AuthorizationResult({})
+            : await source.requestAuthorization(r,
+                write: w,
+                includeHistory: includeHistory,
+                includeBackground: includeBackground);
     return AuthorizationResult({
       ...native.statuses,
       for (final t in unsupported) t: AuthorizationStatus.unsupported,
-    }, history: native.history);
+    }, history: native.history, background: native.background);
   }
 
   Future<AuthorizationStatus> authorizationStatus(HealthDataType type) =>
@@ -98,6 +102,17 @@ class HealthSyncClient {
   Future<AuthorizationStatus> historyAuthorizationStatus() =>
       source.historyAuthorizationStatus();
 
+  /// Whether data can be read while the app is in the background (Android's
+  /// background-read permission; request it with `requestAuthorization(...,
+  /// includeBackground: true)`). Always authorized on iOS.
+  Future<AuthorizationStatus> backgroundAuthorizationStatus() =>
+      source.backgroundAuthorizationStatus();
+
+  /// Whether [feature] is available on this device (Android: depends on the
+  /// Health Connect version). `false` when the health store is unavailable.
+  Future<bool> isFeatureAvailable(HealthFeature feature) =>
+      source.isFeatureAvailable(feature);
+
   Future<void> openHealthSettings() => source.openSettings();
 
   // ------------------------------------------------------------ Raw samples
@@ -108,6 +123,73 @@ class HealthSyncClient {
       HealthDataType type, DateRange range) async {
     final samples = await source.quantity(type, range);
     return excludeManualEntries ? _automatic(samples) : samples;
+  }
+
+  /// Raw samples page by page, read lazily: the next page is fetched only
+  /// when the stream is listened to past the current one, and cancelling the
+  /// subscription stops reading. Oldest first, or newest first with
+  /// [newestFirst]. Use this instead of [quantity] for long ranges of
+  /// dense data (heart rate, steps) to bound memory and platform quotas.
+  ///
+  /// Each page holds at most [pageSize] platform records; manual entries are
+  /// removed per page when [excludeManualEntries] is set, so pages can be
+  /// smaller than [pageSize], and an empty page is skipped.
+  Stream<List<QuantitySample>> quantityPages(
+    HealthDataType type,
+    DateRange range, {
+    int pageSize = QuantityPage.defaultSize,
+    bool newestFirst = false,
+  }) async* {
+    String? token;
+    do {
+      final page = await source.quantityPage(type, range,
+          pageToken: token, pageSize: pageSize, newestFirst: newestFirst);
+      final samples =
+          excludeManualEntries ? _automatic(page.samples) : page.samples;
+      if (samples.isNotEmpty) yield samples;
+      token = page.nextPageToken;
+    } while (token != null);
+  }
+
+  /// The [count] newest samples of [type], newest first, reading only as
+  /// many pages as needed. [range] defaults to [defaultLookback] up to now.
+  Future<List<QuantitySample>> newest(
+    HealthDataType type, {
+    required int count,
+    DateRange? range,
+  }) async {
+    if (count < 1) throw ArgumentError.value(count, 'count', 'must be >= 1');
+    final out = <QuantitySample>[];
+    await for (final page in quantityPages(
+      type,
+      range ?? _lookback(),
+      pageSize: math.min(count, QuantityPage.maxSize),
+      newestFirst: true,
+    )) {
+      out.addAll(page);
+      if (out.length >= count) break;
+    }
+    out.sort((a, b) => b.start.compareTo(a.start));
+    return out.length > count ? out.sublist(0, count) : out;
+  }
+
+  /// The most recent sample of [type] (for example the current weight), or
+  /// `null` when there is none in [range] (default [defaultLookback]).
+  Future<QuantitySample?> latest(HealthDataType type,
+      {DateRange? range}) async {
+    final samples = await newest(type, count: 1, range: range);
+    return samples.isEmpty ? null : samples.first;
+  }
+
+  /// How far back [newest] and [latest] look when no range is given.
+  static const defaultLookback = Duration(days: 365 * 5);
+
+  /// [defaultLookback] up to a minute past now (absorbs clock skew between
+  /// the device and wearables).
+  DateRange _lookback() {
+    final now = _now;
+    return DateRange(
+        now.subtract(defaultLookback), now.add(const Duration(minutes: 1)));
   }
 
   static List<QuantitySample> _automatic(List<QuantitySample> samples) =>

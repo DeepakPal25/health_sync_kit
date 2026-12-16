@@ -25,12 +25,26 @@ HealthError mapHealthPlatformError(PlatformException e) {
       return AuthorizationDenied([if (type != null) type]);
     case 'unsupported':
       return type == null
-          ? QueryFailed(e.message ?? 'unsupported')
+          ? QueryFailed(e.message ?? 'unsupported',
+              code: HealthErrorCode.notSupported)
           : UnsupportedDataType(type);
     case 'anchorExpired':
       return const SyncAnchorExpired();
     case 'authInProgress':
       return const AuthorizationInProgress();
+    case 'rateLimited':
+      return RateLimitExceeded(e.message);
+    case 'deviceLocked':
+      return const DeviceLocked();
+    case 'unavailable':
+      return QueryFailed(e.message ?? 'unavailable',
+          code: HealthErrorCode.unavailable);
+    case 'invalidArgument':
+      return QueryFailed(e.message ?? 'invalid argument',
+          code: HealthErrorCode.invalidArgument);
+    case 'dataTooLarge':
+      return QueryFailed(e.message ?? 'data too large',
+          code: HealthErrorCode.dataTooLarge);
     default:
       return QueryFailed(e.message ?? e.code);
   }
@@ -83,9 +97,10 @@ class LiveHealthSource implements HealthSource {
     Set<HealthDataType> read, {
     Set<HealthDataType> write = const {},
     bool includeHistory = false,
+    bool includeBackground = false,
   }) {
-    final run = _authQueue
-        .then((_) => _requestAuthorization(read, write, includeHistory));
+    final run = _authQueue.then((_) =>
+        _requestAuthorization(read, write, includeHistory, includeBackground));
     // The next request waits for this one whether it succeeds or fails.
     _authQueue = run.then<void>((_) {}, onError: (Object _) {});
     return run;
@@ -95,11 +110,13 @@ class LiveHealthSource implements HealthSource {
     Set<HealthDataType> read,
     Set<HealthDataType> write,
     bool includeHistory,
+    bool includeBackground,
   ) async {
     final raw = await _invoke<Map<Object?, Object?>>('requestAuthorization', {
       'read': [for (final t in read) t.name],
       'write': [for (final t in write) t.name],
       'history': includeHistory,
+      'background': includeBackground,
     });
     return parseAuthorizationResult(raw);
   }
@@ -109,8 +126,19 @@ class LiveHealthSource implements HealthSource {
       AuthorizationStatus.fromName(
           await _invoke<String>('historyAuthorizationStatus'));
 
+  @override
+  Future<AuthorizationStatus> backgroundAuthorizationStatus() async =>
+      AuthorizationStatus.fromName(
+          await _invoke<String>('backgroundAuthorizationStatus'));
+
+  @override
+  Future<bool> isFeatureAvailable(HealthFeature feature) async =>
+      await _invoke<bool>('isFeatureAvailable', {'feature': feature.name}) ??
+      false;
+
   /// Parses the native permission reply: one entry per type name, plus the
-  /// history permission under `__history` when it was requested.
+  /// history permission under `__history` and the background-read
+  /// permission under `__background` when they were requested.
   @visibleForTesting
   static AuthorizationResult parseAuthorizationResult(
       Map<Object?, Object?>? raw) {
@@ -121,10 +149,12 @@ class LiveHealthSource implements HealthSource {
         statuses[type] = AuthorizationStatus.fromName(v as String?);
       }
     });
-    final history = raw?['__history'] as String?;
+    AuthorizationStatus? special(String key) => switch (raw?[key]) {
+          final String name => AuthorizationStatus.fromName(name),
+          _ => null,
+        };
     return AuthorizationResult(statuses,
-        history:
-            history == null ? null : AuthorizationStatus.fromName(history));
+        history: special('__history'), background: special('__background'));
   }
 
   @override
@@ -142,6 +172,33 @@ class LiveHealthSource implements HealthSource {
       for (final m in _maps(raw))
         QuantitySample.fromMap({...m, 'type': type.name}),
     ];
+  }
+
+  @override
+  Future<QuantityPage> quantityPage(
+    HealthDataType type,
+    DateRange range, {
+    String? pageToken,
+    int pageSize = QuantityPage.defaultSize,
+    bool newestFirst = false,
+  }) async {
+    if (!type.isQuantity) throw UnsupportedDataType(type);
+    checkPageSize(pageSize);
+    final raw = await _invoke<Map<Object?, Object?>>('quantityPage', {
+      'type': type.name,
+      ..._range(range),
+      'pageToken': pageToken,
+      'pageSize': pageSize,
+      'newestFirst': newestFirst,
+    });
+    if (raw == null) throw const QueryFailed('no response');
+    return QuantityPage(
+      [
+        for (final m in _maps(raw['samples'] as List<Object?>?))
+          QuantitySample.fromMap({...m, 'type': type.name}),
+      ],
+      nextPageToken: raw['nextPageToken'] as String?,
+    );
   }
 
   @override

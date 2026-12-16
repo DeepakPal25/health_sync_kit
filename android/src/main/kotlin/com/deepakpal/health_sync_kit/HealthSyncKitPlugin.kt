@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.RemoteException
+import android.os.TransactionTooLargeException
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
@@ -14,6 +16,8 @@ import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.aggregate.AggregateMetric
 import androidx.health.connect.client.changes.DeletionChange
 import androidx.health.connect.client.changes.UpsertionChange
+import androidx.health.connect.client.feature.ExperimentalMindfulnessSessionApi
+import androidx.health.connect.client.feature.ExperimentalPersonalHealthRecordApi
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.BasalMetabolicRateRecord
@@ -93,8 +97,10 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
     private class PendingAuth(
         val contract: ActivityResultContract<Set<String>, Set<String>>,
         val requested: Map<String, Set<String>>,
-        /** Whether the history permission was asked for (null: not asked). */
-        val history: Boolean?,
+        /** Whether the history permission was asked for. */
+        val history: Boolean,
+        /** Whether the background-read permission was asked for. */
+        val background: Boolean,
     )
 
     private val client: HealthConnectClient by lazy { HealthConnectClient.getOrCreate(context) }
@@ -147,6 +153,11 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
         if (call.method == "supportedTypes") {
             result.success(SUPPORTED_TYPES.filter { recordClass(it) != null }); return
         }
+        if (call.method == "isFeatureAvailable") {
+            // No Health Connect means no features; not an error.
+            val feature = FEATURES[call.argument<String>("feature")]
+            result.success(status == "available" && feature != null && featureAvailable(feature)); return
+        }
         if (status != "available") {
             result.error("notAvailable", "Health Connect is not available",
                 mapOf("reason" to status)); return
@@ -161,7 +172,9 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
                 val value: Any? = withContext(Dispatchers.Default) { when (call.method) {
                     "authorizationStatus" -> authorizationStatus(call.argument<String>("type")!!)
                     "historyAuthorizationStatus" -> historyStatus(client.permissionController.getGrantedPermissions())
+                    "backgroundAuthorizationStatus" -> backgroundStatus(client.permissionController.getGrantedPermissions())
                     "quantity" -> quantity(call)
+                    "quantityPage" -> quantityPage(call)
                     "sleep" -> sleep(call)
                     "workouts" -> workouts(call)
                     "statistics" -> statistics(call)
@@ -178,12 +191,33 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
             } catch (e: SecurityException) {
                 result.error("denied", e.message, mapOf("type" to call.argument<String>("type")))
             } catch (e: Exception) {
-                result.error("queryFailed", e.message ?: e.toString(), null)
+                result.error(errorCode(e), e.message ?: e.toString(), null)
             }
         }
     }
 
     private class Unsupported(val type: String?) : Exception("Unsupported data type $type")
+
+    /**
+     * The channel error code for a failed query. Health Connect reports rate
+     * limits only in the message (ERROR_RATE_LIMIT_EXCEEDED surfaces as an
+     * IllegalStateException or RemoteException), so the cause chain is checked
+     * for it first.
+     */
+    private fun errorCode(e: Throwable): String {
+        var t: Throwable? = e
+        while (t != null) {
+            val msg = t.message?.lowercase().orEmpty()
+            if ("rate limit" in msg || "quota" in msg) return "rateLimited"
+            t = t.cause
+        }
+        return when (e) {
+            is TransactionTooLargeException -> "dataTooLarge" // before RemoteException
+            is RemoteException, is java.io.IOException -> "unavailable"
+            is IllegalArgumentException -> "invalidArgument"
+            else -> "queryFailed"
+        }
+    }
     private class AnchorExpired : Exception()
 
     // -------------------------------------------------------------- Availability
@@ -220,6 +254,7 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
         val read = call.argument<List<String>>("read") ?: emptyList()
         val write = call.argument<List<String>>("write") ?: emptyList()
         val history = call.argument<Boolean>("history") == true
+        val background = call.argument<Boolean>("background") == true
         val requested = mutableMapOf<String, MutableSet<String>>()
         read.forEach { t -> readPermission(t)?.let { requested.getOrPut(t) { mutableSetOf() }.add(it) } }
         write.forEach { t -> writePermission(t)?.let { requested.getOrPut(t) { mutableSetOf() }.add(it) } }
@@ -241,17 +276,19 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
                 // Extra permissions for the derived active-calories fallback. Kept out
                 // of `requested` so they don't affect activeEnergyBurned's status.
                 val derived = if ("activeEnergyBurned" in read) DERIVED_ACTIVE_PERMISSIONS else emptySet()
-                // History is asked for only where the device's Health Connect has
-                // the feature; elsewhere it is reported as unsupported.
+                // History and background reads are asked for only where the device's
+                // Health Connect has the feature; elsewhere they are reported as unsupported.
                 val historyPerm = if (history && historySupported()) setOf(HISTORY_PERMISSION) else emptySet()
-                val all = requested.values.flatten().toSet() + derived + historyPerm
+                val backgroundPerm =
+                    if (background && backgroundSupported()) setOf(BACKGROUND_PERMISSION) else emptySet()
+                val all = requested.values.flatten().toSet() + derived + historyPerm + backgroundPerm
                 if (granted.containsAll(all)) {
-                    finishAuth { it.success(statusMap(requested, granted, unsupported, history)) }
+                    finishAuth { it.success(statusMap(requested, granted, unsupported, history, background)) }
                     return@launch
                 }
                 val contract = PermissionController.createRequestPermissionResultContract()
                 pendingAuth = PendingAuth(
-                    contract, requested + unsupported.associateWith { emptySet<String>() }, history,
+                    contract, requested + unsupported.associateWith { emptySet<String>() }, history, background,
                 )
                 val intent = contract.createIntent(act, all)
                 if (intent.action == ActivityResultContracts.RequestMultiplePermissions.ACTION_REQUEST_PERMISSIONS) {
@@ -316,13 +353,15 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
             val granted = try {
                 client.permissionController.getGrantedPermissions()
             } catch (e: Exception) { justGranted }
-            finishAuth { it.success(statusMap(pending.requested, granted, emptyList(), pending.history)) }
+            finishAuth {
+                it.success(statusMap(pending.requested, granted, emptyList(), pending.history, pending.background))
+            }
         }
     }
 
     private fun statusMap(
         requested: Map<String, Set<String>>, granted: Set<String>, unsupported: List<String>,
-        history: Boolean?,
+        history: Boolean, background: Boolean,
     ): Map<String, String> {
         val out = mutableMapOf<String, String>()
         for ((type, perms) in requested) {
@@ -333,19 +372,31 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
             }
         }
         unsupported.forEach { out[it] = "unsupported" }
-        // Not a data type: Dart reads it as AuthorizationResult.history.
-        if (history == true) out[HISTORY_KEY] = historyStatus(granted, denied = "denied")
+        // Not data types: Dart reads them as AuthorizationResult.history / .background.
+        if (history) out[HISTORY_KEY] = historyStatus(granted, denied = "denied")
+        if (background) out[BACKGROUND_KEY] = backgroundStatus(granted, denied = "denied")
         return out
     }
 
-    private fun historySupported(): Boolean = try {
-        client.features.getFeatureStatus(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY) ==
-            HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+    /** Whether the device's Health Connect has [feature] (a HealthConnectFeatures constant). */
+    private fun featureAvailable(feature: Int): Boolean = try {
+        client.features.getFeatureStatus(feature) == HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
     } catch (e: Exception) { false }
+
+    private fun historySupported() = featureAvailable(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY)
+
+    private fun backgroundSupported() =
+        featureAvailable(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND)
 
     private fun historyStatus(granted: Set<String>, denied: String = "notDetermined"): String = when {
         !historySupported() -> "unsupported"
         HISTORY_PERMISSION in granted -> "authorized"
+        else -> denied
+    }
+
+    private fun backgroundStatus(granted: Set<String>, denied: String = "notDetermined"): String = when {
+        !backgroundSupported() -> "unsupported"
+        BACKGROUND_PERMISSION in granted -> "authorized"
         else -> denied
     }
 
@@ -510,6 +561,35 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
         return readAll(cls, start, end)
             .flatMap { toSamples(type, it) }
             .sortedBy { it["start"] as Long }
+    }
+
+    /**
+     * One page of records, expanded to samples. `pageSize` counts records, so
+     * a heart-rate series record yields several samples. Health Connect keeps
+     * the order inside the page token; `newestFirst` only applies to the
+     * first page.
+     */
+    private suspend fun quantityPage(call: MethodCall): Map<String, Any?> {
+        val type = call.argument<String>("type")!!
+        val cls = recordClass(type)
+        if (cls == null || type == "sleep" || type == "workouts") throw Unsupported(type)
+        val (start, end) = range(call)
+        val newestFirst = call.argument<Boolean>("newestFirst") ?: false
+        val response = client.readRecords(
+            ReadRecordsRequest(
+                recordType = cls,
+                timeRangeFilter = TimeRangeFilter.between(start, end),
+                ascendingOrder = !newestFirst,
+                pageSize = call.argument<Number>("pageSize")?.toInt() ?: 1000,
+                pageToken = call.argument<String>("pageToken"),
+            )
+        )
+        val samples = response.records.flatMap { toSamples(type, it) }
+        return mapOf(
+            "samples" to if (newestFirst) samples.sortedByDescending { it["start"] as Long }
+                else samples.sortedBy { it["start"] as Long },
+            "nextPageToken" to response.pageToken,
+        )
     }
 
     private suspend fun sleep(call: MethodCall): List<Map<String, Any?>> {
@@ -815,6 +895,23 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
         private const val HISTORY_PERMISSION = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY
         /** Status-map key for the history permission; not a HealthDataType name. */
         private const val HISTORY_KEY = "__history"
+        private const val BACKGROUND_PERMISSION = HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
+        /** Status-map key for the background-read permission; not a HealthDataType name. */
+        private const val BACKGROUND_KEY = "__background"
+
+        /**
+         * Dart HealthFeature names to HealthConnectFeatures constants. Only the
+         * feature constants are used: the experimental record APIs are not.
+         */
+        @OptIn(ExperimentalMindfulnessSessionApi::class, ExperimentalPersonalHealthRecordApi::class)
+        private val FEATURES = mapOf(
+            "readHistory" to HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY,
+            "readInBackground" to HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND,
+            "skinTemperature" to HealthConnectFeatures.FEATURE_SKIN_TEMPERATURE,
+            "plannedExercise" to HealthConnectFeatures.FEATURE_PLANNED_EXERCISE,
+            "mindfulnessSession" to HealthConnectFeatures.FEATURE_MINDFULNESS_SESSION,
+            "personalHealthRecords" to HealthConnectFeatures.FEATURE_PERSONAL_HEALTH_RECORD,
+        )
         private const val AUTH_REQUEST_CODE = 0x4EA1
 
         /** Sentinel for unknown methods, so notImplemented() is sent on Main. */
