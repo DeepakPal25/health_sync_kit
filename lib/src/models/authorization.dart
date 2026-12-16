@@ -1,4 +1,5 @@
 import 'health_data_type.dart';
+import 'health_error.dart';
 
 /// The authorization state for one data type.
 enum AuthorizationStatus {
@@ -27,7 +28,7 @@ enum AuthorizationStatus {
 
 /// Result of a permission request.
 class AuthorizationResult {
-  const AuthorizationResult(this.statuses, {this.history});
+  const AuthorizationResult(this.statuses, {this.history, this.background});
 
   final Map<HealthDataType, AuthorizationStatus> statuses;
 
@@ -43,6 +44,21 @@ class AuthorizationResult {
   /// Not part of [allGranted], [denied] or [anyDenied]: without it, recent
   /// data still works.
   final AuthorizationStatus? history;
+
+  /// State of the background-read permission (Health Connect's
+  /// `READ_HEALTH_DATA_IN_BACKGROUND`), or `null` when it wasn't requested
+  /// (`includeBackground: false`).
+  ///
+  /// - Android: [AuthorizationStatus.authorized] or
+  ///   [AuthorizationStatus.denied]; [AuthorizationStatus.unsupported] when
+  ///   the device's Health Connect has no background-read feature. Without
+  ///   it, reads from a background worker fail with [AuthorizationDenied].
+  /// - iOS: always [AuthorizationStatus.authorized]: HealthKit reads work in
+  ///   the background (but not while the device is locked).
+  ///
+  /// Not part of [allGranted], [denied] or [anyDenied]: without it,
+  /// foreground reads still work.
+  final AuthorizationStatus? background;
 
   AuthorizationStatus statusFor(HealthDataType type) =>
       statuses[type] ?? AuthorizationStatus.notDetermined;

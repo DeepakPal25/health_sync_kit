@@ -35,6 +35,11 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
             result(Array(Self.quantityIds.keys).sorted() + ["sleep", "workouts"])
             return
         }
+        if call.method == "isFeatureAvailable" {
+            result(HKHealthStore.isHealthDataAvailable()
+                   && Self.featureAvailable(args["feature"] as? String))
+            return
+        }
         guard HKHealthStore.isHealthDataAvailable() else {
             result(FlutterError(code: "notAvailable", message: "HealthKit is not available",
                                 details: ["reason": "unsupported"]))
@@ -46,6 +51,8 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
         case "authorizationStatus": authorizationStatus(args, reply)
         // HealthKit has no history limit: every past sample is readable.
         case "historyAuthorizationStatus": reply("authorized")
+        // HealthKit reads work in the background (while the device is unlocked).
+        case "backgroundAuthorizationStatus": reply("authorized")
         case "quantity": quantity(args, reply)
         case "quantityPage": quantityPage(args, reply)
         case "sleep": sleep(args, reply)
@@ -84,6 +91,7 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
                 statuses[name] = self.status(for: name, requestedWrite: writeNames.contains(name))
             }
             if args["history"] as? Bool == true { statuses["__history"] = "authorized" }
+            if args["background"] as? Bool == true { statuses["__background"] = "authorized" }
             reply(statuses)
         }
     }
@@ -469,6 +477,20 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
     }
 
     // MARK: - Type & unit mapping
+
+    /// Whether HealthKit offers a HealthFeature (Dart name) on this OS version.
+    private static func featureAvailable(_ name: String?) -> Bool {
+        switch name {
+        case "readHistory", "readInBackground", "mindfulnessSession": return true
+        // Sleeping wrist temperature arrived in iOS 16.
+        case "skinTemperature":
+            if #available(iOS 16.0, *) { return true }
+            return false
+        // Planned workouts (WorkoutKit) and clinical records aren't exposed
+        // through this plugin.
+        default: return false
+        }
+    }
 
     private static let quantityIds: [String: HKQuantityTypeIdentifier] = [
         "steps": .stepCount,
