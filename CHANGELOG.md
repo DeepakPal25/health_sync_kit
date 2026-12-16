@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 - Unreleased
+## 0.3.0 - 2026-12-16
 
 - **Paged and limited reads.** `HealthSyncClient.quantityPages()` streams raw samples one page at a time, oldest or newest first, and only reads the next page when it is consumed. `newest(type, count:)` returns the N most recent samples and `latest(type)` the most recent one (for example the current weight); both read only as many pages as needed and look back `defaultLookback` (five years) unless given a range. `excludeManualEntries` applies per page.
 - New `HealthSource.quantityPage()` and `QuantityPage` (`samples`, `nextPageToken`, `hasMore`). Android uses Health Connect page tokens (`pageSize` counts records, so heart-rate series can yield more samples). iOS pages with a start-date cursor, so samples sharing a start date are neither skipped nor repeated. `MockHealthSource` pages by offset.
