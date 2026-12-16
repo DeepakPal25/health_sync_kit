@@ -87,6 +87,18 @@ abstract interface class HealthSource {
 
   Future<AuthorizationStatus> authorizationStatus(HealthDataType type);
 
+  /// Whether [requestAuthorization] with the same arguments would show the
+  /// user a permission screen. iOS asks HealthKit; Android compares the
+  /// permissions the request would ask for with those already granted.
+  /// [includeHistory] and [includeBackground] need no prompt on iOS, and on
+  /// Android count only where Health Connect has the feature.
+  Future<AuthorizationRequestStatus> authorizationRequestStatus(
+    Set<HealthDataType> read, {
+    Set<HealthDataType> write = const {},
+    bool includeHistory = false,
+    bool includeBackground = false,
+  });
+
   /// Whether data older than 30 days can be read: Android's history
   /// permission. [AuthorizationStatus.unsupported] when Health Connect on
   /// this device has no such feature; always

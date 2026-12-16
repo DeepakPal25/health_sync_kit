@@ -171,6 +171,7 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
                 // main thread; the reply below goes back on Main (scope's dispatcher).
                 val value: Any? = withContext(Dispatchers.Default) { when (call.method) {
                     "authorizationStatus" -> authorizationStatus(call.argument<String>("type")!!)
+                    "authorizationRequestStatus" -> authorizationRequestStatus(call)
                     "historyAuthorizationStatus" -> historyStatus(client.permissionController.getGrantedPermissions())
                     "backgroundAuthorizationStatus" -> backgroundStatus(client.permissionController.getGrantedPermissions())
                     "quantity" -> quantity(call)
@@ -250,6 +251,39 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
     private fun writePermission(type: String): String? =
         recordClass(type)?.let { HealthPermission.getWritePermission(it) }
 
+    /**
+     * Every permission [requestAuthorization] asks for with these arguments.
+     * [authorizationRequestStatus] uses the same set, so the two agree.
+     */
+    private fun permissionsFor(
+        read: List<String>, write: List<String>, history: Boolean, background: Boolean,
+    ): Set<String> {
+        val out = mutableSetOf<String>()
+        read.forEach { t -> readPermission(t)?.let { out += it } }
+        write.forEach { t -> writePermission(t)?.let { out += it } }
+        // Extra permissions for the derived active-calories fallback. They are not
+        // in requestAuthorization's per-type map, so they don't affect
+        // activeEnergyBurned's status.
+        if ("activeEnergyBurned" in read) out += DERIVED_ACTIVE_PERMISSIONS
+        // History and background reads are asked for only where the device's
+        // Health Connect has the feature; elsewhere they are reported as unsupported.
+        if (history && historySupported()) out += HISTORY_PERMISSION
+        if (background && backgroundSupported()) out += BACKGROUND_PERMISSION
+        return out
+    }
+
+    /** "shouldRequest" when requestAuthorization would ask for a permission not yet granted. */
+    private suspend fun authorizationRequestStatus(call: MethodCall): String {
+        val all = permissionsFor(
+            call.argument<List<String>>("read") ?: emptyList(),
+            call.argument<List<String>>("write") ?: emptyList(),
+            call.argument<Boolean>("history") == true,
+            call.argument<Boolean>("background") == true,
+        )
+        val granted = client.permissionController.getGrantedPermissions()
+        return if (granted.containsAll(all)) "unnecessary" else "shouldRequest"
+    }
+
     private fun requestAuthorization(call: MethodCall, result: MethodChannel.Result) {
         val read = call.argument<List<String>>("read") ?: emptyList()
         val write = call.argument<List<String>>("write") ?: emptyList()
@@ -273,15 +307,7 @@ class HealthSyncKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
         scope.launch {
             try {
                 val granted = client.permissionController.getGrantedPermissions()
-                // Extra permissions for the derived active-calories fallback. Kept out
-                // of `requested` so they don't affect activeEnergyBurned's status.
-                val derived = if ("activeEnergyBurned" in read) DERIVED_ACTIVE_PERMISSIONS else emptySet()
-                // History and background reads are asked for only where the device's
-                // Health Connect has the feature; elsewhere they are reported as unsupported.
-                val historyPerm = if (history && historySupported()) setOf(HISTORY_PERMISSION) else emptySet()
-                val backgroundPerm =
-                    if (background && backgroundSupported()) setOf(BACKGROUND_PERMISSION) else emptySet()
-                val all = requested.values.flatten().toSet() + derived + historyPerm + backgroundPerm
+                val all = permissionsFor(read, write, history, background)
                 if (granted.containsAll(all)) {
                     finishAuth { it.success(statusMap(requested, granted, unsupported, history, background)) }
                     return@launch

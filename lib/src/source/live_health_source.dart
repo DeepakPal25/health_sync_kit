@@ -122,6 +122,21 @@ class LiveHealthSource implements HealthSource {
   }
 
   @override
+  Future<AuthorizationRequestStatus> authorizationRequestStatus(
+    Set<HealthDataType> read, {
+    Set<HealthDataType> write = const {},
+    bool includeHistory = false,
+    bool includeBackground = false,
+  }) async =>
+      AuthorizationRequestStatus.fromName(
+          await _invoke<String>('authorizationRequestStatus', {
+        'read': [for (final t in read) t.name],
+        'write': [for (final t in write) t.name],
+        'history': includeHistory,
+        'background': includeBackground,
+      }));
+
+  @override
   Future<AuthorizationStatus> historyAuthorizationStatus() async =>
       AuthorizationStatus.fromName(
           await _invoke<String>('historyAuthorizationStatus'));

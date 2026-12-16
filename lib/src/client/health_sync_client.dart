@@ -96,6 +96,31 @@ class HealthSyncClient {
   Future<AuthorizationStatus> authorizationStatus(HealthDataType type) =>
       source.authorizationStatus(type);
 
+  /// Whether [requestAuthorization] with the same arguments would show the
+  /// user a permission screen: show your own explanation first when it is
+  /// [AuthorizationRequestStatus.shouldRequest], or skip the request when it
+  /// is [AuthorizationRequestStatus.unnecessary]. Types the platform doesn't
+  /// have are ignored. Throws [HealthDataNotAvailable] when there is no store.
+  Future<AuthorizationRequestStatus> authorizationRequestStatus(
+    Set<HealthDataType> read, {
+    Set<HealthDataType> write = const {},
+    bool includeHistory = false,
+    bool includeBackground = false,
+  }) async {
+    final a = await source.availability();
+    if (!a.isAvailable) throw HealthDataNotAvailable(reason: a.name);
+    final supported = await source.supportedTypes();
+    final r = read.where(supported.contains).toSet();
+    final w = write.where(supported.contains).toSet();
+    if (r.isEmpty && w.isEmpty && !includeHistory && !includeBackground) {
+      return AuthorizationRequestStatus.unnecessary;
+    }
+    return source.authorizationRequestStatus(r,
+        write: w,
+        includeHistory: includeHistory,
+        includeBackground: includeBackground);
+  }
+
   /// Whether data older than 30 days is readable (Android's history
   /// permission; request it with `requestAuthorization(...,
   /// includeHistory: true)`). Always authorized on iOS.
