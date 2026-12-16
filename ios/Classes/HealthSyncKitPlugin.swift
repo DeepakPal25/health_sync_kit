@@ -49,6 +49,7 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
         switch call.method {
         case "requestAuthorization": requestAuthorization(args, reply)
         case "authorizationStatus": authorizationStatus(args, reply)
+        case "authorizationRequestStatus": authorizationRequestStatus(args, reply)
         // HealthKit has no history limit: every past sample is readable.
         case "historyAuthorizationStatus": reply("authorized")
         // HealthKit reads work in the background (while the device is unlocked).
@@ -99,6 +100,26 @@ public final class HealthSyncKitPlugin: NSObject, FlutterPlugin {
     private func authorizationStatus(_ args: [String: Any], _ reply: @escaping (Any?) -> Void) {
         let name = args["type"] as? String ?? ""
         reply(status(for: name, requestedWrite: false))
+    }
+
+    /// Whether requestAuthorization with these types would show the prompt.
+    /// History and background reads need no permission on iOS.
+    private func authorizationRequestStatus(_ args: [String: Any], _ reply: @escaping (Any?) -> Void) {
+        let read = Set((args["read"] as? [String] ?? []).compactMap(Self.objectType))
+        let write = Set((args["write"] as? [String] ?? []).compactMap(Self.sampleType))
+        // HealthKit rejects an empty request; there is nothing to ask for.
+        if read.isEmpty && write.isEmpty { reply("unnecessary"); return }
+        store.getRequestStatusForAuthorization(toShare: write, read: read) { status, error in
+            if let error {
+                reply(FlutterError(code: "queryFailed", message: error.localizedDescription, details: nil))
+                return
+            }
+            switch status {
+            case .shouldRequest: reply("shouldRequest")
+            case .unnecessary: reply("unnecessary")
+            default: reply("unknown")
+            }
+        }
     }
 
     /// HealthKit only reveals *write* status. Read access is deliberately

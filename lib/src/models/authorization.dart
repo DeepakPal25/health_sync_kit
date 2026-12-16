@@ -26,6 +26,32 @@ enum AuthorizationStatus {
           orElse: () => AuthorizationStatus.unknown);
 }
 
+/// Whether calling `requestAuthorization` with the same arguments would show
+/// the user a permission screen. Use it to decide whether to show your own
+/// explanation first, or to skip a request that would change nothing.
+enum AuthorizationRequestStatus {
+  /// Asking would show a permission screen.
+  ///
+  /// - iOS: at least one type has never been asked for (HealthKit's
+  ///   `shouldRequest`).
+  /// - Android: at least one permission is not granted. Health Connect may
+  ///   still decline to show its screen after the user has refused several
+  ///   times; then `requestAuthorization` returns the denied statuses.
+  shouldRequest,
+
+  /// Nothing new to ask: on iOS every type has been asked for already
+  /// (granted or not: iOS never asks twice), on Android every permission is
+  /// granted.
+  unnecessary,
+
+  /// The platform could not tell.
+  unknown;
+
+  static AuthorizationRequestStatus fromName(String? name) =>
+      AuthorizationRequestStatus.values.firstWhere((s) => s.name == name,
+          orElse: () => AuthorizationRequestStatus.unknown);
+}
+
 /// Result of a permission request.
 class AuthorizationResult {
   const AuthorizationResult(this.statuses, {this.history, this.background});

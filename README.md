@@ -205,6 +205,26 @@ returns no data.
   As with `history`, `r.background` is `null` when not requested, is
   `unsupported` when the device's Health Connect lacks the feature, and is not
   part of `allGranted` or `anyDenied`. iOS always reports `authorized`.
+- **Should I ask?** HealthKit never tells you whether *read* access was
+  granted, and it shows its permission sheet only once per type. Use
+  `authorizationRequestStatus()` to decide whether to show your own
+  "Connect Health" step before calling `requestAuthorization()`:
+
+  ```dart
+  final s = await health.authorizationRequestStatus(types, write: writes);
+  if (s == AuthorizationRequestStatus.shouldRequest) {
+    // Explain why, then: await health.requestAuthorization(types, write: writes);
+  }
+  ```
+
+  It takes the same arguments as `requestAuthorization()`. On iOS it asks
+  HealthKit: `shouldRequest` while some type has never been asked for,
+  `unnecessary` once all have been, whether the user allowed them or not.
+  On Android it is `shouldRequest` while any permission the request would ask
+  for is not granted, including history and background where the device's
+  Health Connect has them. Health Connect may still decline to show its
+  screen after the user has refused twice; send them to `openHealthSettings()`
+  then. Unsupported types are ignored, and an empty request is `unnecessary`.
 - **Feature checks.** `isFeatureAvailable(HealthFeature.x)` reports whether
   the platform supports `readHistory`, `readInBackground`, `skinTemperature`,
   `plannedExercise`, `mindfulnessSession` or `personalHealthRecords`. Android

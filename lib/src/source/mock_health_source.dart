@@ -233,6 +233,29 @@ class MockHealthSource implements HealthSource {
             includeBackground ? await backgroundAuthorizationStatus() : null);
   }
 
+  /// [AuthorizationRequestStatus.shouldRequest] while any supported type (or
+  /// the history / background permission, where supported) has never been
+  /// requested, like HealthKit; otherwise
+  /// [AuthorizationRequestStatus.unnecessary].
+  @override
+  Future<AuthorizationRequestStatus> authorizationRequestStatus(
+    Set<HealthDataType> read, {
+    Set<HealthDataType> write = const {},
+    bool includeHistory = false,
+    bool includeBackground = false,
+  }) async {
+    if (!availabilityValue.isAvailable) {
+      throw HealthDataNotAvailable(reason: availabilityValue.name);
+    }
+    final pending = {...read, ...write}
+            .any((t) => supported.contains(t) && !_status.containsKey(t)) ||
+        (includeHistory && historySupported && _history == null) ||
+        (includeBackground && backgroundSupported && _background == null);
+    return pending
+        ? AuthorizationRequestStatus.shouldRequest
+        : AuthorizationRequestStatus.unnecessary;
+  }
+
   @override
   Future<AuthorizationStatus> historyAuthorizationStatus() async =>
       !historySupported

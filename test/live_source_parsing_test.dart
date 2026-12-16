@@ -70,6 +70,28 @@ void main() {
       expect(r.background, isNull);
     });
 
+    test('authorizationRequestStatus sends names and flags, parses reply',
+        () async {
+      final calls = mock((_) => 'shouldRequest');
+      expect(
+          await live.authorizationRequestStatus({HealthDataType.steps},
+              write: {HealthDataType.weight}, includeHistory: true),
+          AuthorizationRequestStatus.shouldRequest);
+      expect(calls.single.method, 'authorizationRequestStatus');
+      expect(calls.single.arguments, {
+        'read': ['steps'],
+        'write': ['weight'],
+        'history': true,
+        'background': false,
+      });
+      mock((_) => 'unnecessary');
+      expect(await live.authorizationRequestStatus({HealthDataType.steps}),
+          AuthorizationRequestStatus.unnecessary);
+      mock((_) => 'somethingNew');
+      expect(await live.authorizationRequestStatus({HealthDataType.steps}),
+          AuthorizationRequestStatus.unknown);
+    });
+
     test('includeHistory is sent and __history parsed, not as a type',
         () async {
       final calls = mock((_) => {

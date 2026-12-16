@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 - Unreleased
+
+- **Should-request status.** New `authorizationRequestStatus(read, {write, includeHistory, includeBackground})` on `HealthSyncClient` and `HealthSource` returns `AuthorizationRequestStatus.shouldRequest`, `unnecessary` or `unknown`: whether `requestAuthorization()` with the same arguments would prompt. iOS uses HealthKit's `getRequestStatusForAuthorization` (`unnecessary` once every type has been asked for, granted or not). Android compares the permissions the request would ask for with those already granted. Unsupported types are ignored, an empty request is `unnecessary`, and it throws `HealthDataNotAvailable` without a health store.
+- Android: `requestAuthorization` and `authorizationRequestStatus` build their permission set in one place, so the two always agree.
+- `MockHealthSource` reports `shouldRequest` until each supported type (and history / background, where supported) has been requested.
+- **Breaking for custom `HealthSource` implementations:** add `authorizationRequestStatus()`.
+
 ## 0.3.0 - 2026-12-16
 
 - **Paged and limited reads.** `HealthSyncClient.quantityPages()` streams raw samples one page at a time, oldest or newest first, and only reads the next page when it is consumed. `newest(type, count:)` returns the N most recent samples and `latest(type)` the most recent one (for example the current weight); both read only as many pages as needed and look back `defaultLookback` (five years) unless given a range. `excludeManualEntries` applies per page.
