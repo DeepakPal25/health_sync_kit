@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1 - 2026-12-17
+
+- Package metadata only: the pub.dev description now lists the data types covered (steps, sleep, heart rate, HRV, workouts, weight), and the `analytics` topic is replaced by `wearable`. No API or behavior changes.
+
 ## 0.4.0 - 2026-12-16
 
 - **Should-request status.** New `authorizationRequestStatus(read, {write, includeHistory, includeBackground})` on `HealthSyncClient` and `HealthSource` returns `AuthorizationRequestStatus.shouldRequest`, `unnecessary` or `unknown`: whether `requestAuthorization()` with the same arguments would prompt. iOS uses HealthKit's `getRequestStatusForAuthorization` (`unnecessary` once every type has been asked for, granted or not). Android compares the permissions the request would ask for with those already granted. Unsupported types are ignored, an empty request is `unnecessary`, and it throws `HealthDataNotAvailable` without a health store.
